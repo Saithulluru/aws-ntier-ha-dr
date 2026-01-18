@@ -1,1 +1,32 @@
-AWSTemplateFormatVersion: "2010-09-09"
+AWSTemplateFormatVersion: '2010-09-09'
+Description: N-tier HA DR application
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+
+Resources:
+  StaticSite:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: s3/static-site.yaml
+
+  Database:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: rds/rds.yaml
+
+  LambdaBackend:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: lambda/backend.yaml
+      Parameters:
+        DBSecretName: !GetAtt Database.Outputs.DBSecretName
+
+  ApiGateway:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: api-gateway/api.yaml
+      Parameters:
+        LambdaArn: !GetAtt LambdaBackend.Outputs.LambdaArn
