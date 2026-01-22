@@ -1,4 +1,4 @@
-const apiUrl = "https://gozr8jsmh9.execute-api.us-east-1.amazonaws.com/prod/checkin";
+const apiUrl = "https://i4ecbn2sef.execute-api.us-east-2.amazonaws.com/prod/checkin";
 
 const btn = document.getElementById('check-in-btn');
 const statusText = document.getElementById('status-text');
@@ -24,10 +24,11 @@ btn.addEventListener('click', async () => {
         const response = await fetch(apiUrl, { method: 'POST' });
         const data = await response.json();
 
-        // Update the screen text
-        statusText.innerHTML = `<span style="color:green; font-weight:bold;">${data.message}</span> <br> (Visitor #${data.visitor_count})`;
-
-    } catch (error) {
+  // Update the screen text
+// We replaced ${data.message} with the actual word "Success!"
+statusText.innerHTML = `<span style="color:green; font-weight:bold;">Success!</span> <br> (Visitor #${data.visitor_count})`;
+    
+} catch (error) {
         statusText.innerText = "Error connecting to API";
         console.error(error);
     }
