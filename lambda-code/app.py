@@ -1,97 +1,125 @@
-import json
-import pymysql
-import os
-import logging
+lambda resource : 
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Lambda that inserts API Gateway request into MySQL RDS (hardcoded creds for testing)
 
-# Configure logging
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
+Parameters:
+  LambdaFunctionName:
+    Type: String
+    Default: visitor-insert-lambda
 
-# Use environment variables for sensitive information
-RDS_HOST = os.environ.get('RDS_HOST')
-DB_USER = os.environ.get('DB_USER')
-DB_PASSWORD = os.environ.get('DB_PASSWORD')
-DB_NAME = os.environ.get('DB_NAME')
+  DB_HOST:
+    Type: String
+    Default: rdslab-mysql-db.cf2a4aqmaacc.us-east-2.rds.amazonaws.com
 
-# Keep the connection outside the handler to reuse it across warm starts
-try:
-    # Use 'connect_timeout' for better resilience
-    conn = pymysql.connect(
-        host=RDS_HOST,
-        user=DB_USER,
-        passwd=DB_PASSWORD,
-        db=DB_NAME,
-        connect_timeout=10,
-        cursorclass=pymysql.cursors.DictCursor # Use DictCursor for easier data handling
-    )
-except pymysql.MySQLError as e:
-    logger.error("ERROR: Unexpected error: Could not connect to MySQL instance.")
-    logger.error(e)
-    # Re-raise the exception so Lambda knows the initialization failed
-    raise
+  DB_NAME:
+    Type: String
+    Default: rdslabdb
 
-def lambda_handler(event, context):
-    """
-    Handles the API Gateway event, parses the data, and inserts it into RDS MySQL.
-    """
-    # Log the event for debugging (optional, be careful with sensitive data)
-    # logger.info("Received event: " + json.dumps(event))
+  DB_USER:
+    Type: String
+    Default: dbadmin
 
-    # Ensure this is a POST request and has a body if you are inserting data
-    if event['httpMethod'] != 'POST':
-        return {
-            'statusCode': 405,
-            'body': json.dumps({'message': 'Method Not Allowed'})
-        }
+  DB_PASSWORD:
+    Type: String
+    NoEcho: true
+    Default: "ChangeMe123!"
 
-    try:
-        # Parse the JSON body from the API Gateway event
-        request_body = json.loads(event['body'])
-        # Extract data fields. Adjust these field names to match your incoming data structure
-        name = request_body.get('name')
-        email = request_body.get('email')
+Resources:
+  # Security group for Lambda (RDS SG should allow inbound 3306 from this SG)
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Lambda that connects to RDS
+      VpcId: !ImportValue VpcId
 
-        if not name or not email:
-            return {
-                'statusCode': 400,
-                'body': json.dumps({'message': 'Missing name or email in request body'})
-            }
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${LambdaFunctionName}-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: "sts:AssumeRole"
+      ManagedPolicyArns:
+        # Logs
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        # VPC networking (ENI attach, etc.)
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
 
-        # Perform the database insertion
-        with conn.cursor() as cur:
-            # Secure way to insert data using parameterized queries
-            sql = "INSERT INTO users (name, email) VALUES (%s, %s)"
-            cur.execute(sql, (name, email))
-            conn.commit()
-            logger.info("Data inserted successfully")
+  VisitorInsertLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref LambdaFunctionName
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          DB_HOST: !Ref DB_HOST
+          DB_NAME: !Ref DB_NAME
+          DB_USER: !Ref DB_USER
+          DB_PASS: !Ref DB_PASSWORD
+      Layers:
+        # mysql-connector for python3.12 (same layer you used)
+        - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
+      VpcConfig:
+        SubnetIds:
+          - !ImportValue PrivateSubnet1Id
+          - !ImportValue PrivateSubnet2Id
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroup
+      Code:
+        ZipFile: |
+          import os, json
+          import mysql.connector
 
-        # Return a success response
-        return {
-            'statusCode': 200,
-            # Enable CORS for your S3 website to access this endpoint
-            'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*' # Change '*' to your S3 website domain
-            },
-            'body': json.dumps({'message': 'Data successfully added to the database', 'data': {'name': name, 'email': email}})
-        }
+          def _get_source_ip(event: dict) -> str:
+              # HTTP API v2 format
+              return (event.get("requestContext", {})
+                          .get("http", {})
+                          .get("sourceIp", "")) or "Unknown"
 
-    except json.JSONDecodeError as e:
-        logger.error(f"JSON decoding error: {e}")
-        return {
-            'statusCode': 400,
-            'body': json.dumps({'message': 'Invalid JSON format in request body'})
-        }
-    except pymysql.MySQLError as e:
-        logger.error(f"Database error: {e}")
-        return {
-            'statusCode': 500,
-            'body': json.dumps({'message': 'Internal server error during database operation'})
-        }
-    except Exception as e:
-        logger.error(f"An unexpected error occurred: {e}")
-        return {
-            'statusCode': 500,
-            'body': json.dumps({'message': 'An unexpected error occurred'})
-        }
+          def lambda_handler(event, context):
+              db_host = os.environ["DB_HOST"]
+              db_name = os.environ["DB_NAME"]
+              db_user = os.environ["DB_USER"]
+              db_pass = os.environ["DB_PASS"]
 
+              body_raw = event.get("body") or "{}"
+              try:
+                  body = json.loads(body_raw)
+              except Exception:
+                  body = {}
+
+              city = body.get("city", "Unknown")
+              state = body.get("state", "Unknown")
+              country = body.get("country", "Unknown")
+              ip_addr = _get_source_ip(event)
+
+              try:
+                  conn = mysql.connector.connect(
+                      host=db_host,
+                      user=db_user,
+                      password=db_pass,
+                      database=db_name,
+                      connect_timeout=10
+                  )
+                  cur = conn.cursor()
+                  cur.execute(
+                      "INSERT INTO VISITOR_LOG (IP_ADDRESS, CITY_NAME, STATE, COUNTRY) VALUES (%s, %s, %s, %s)",
+                      (ip_addr, city, state, country)
+                  )
+                  conn.commit()
+                  inserted_id = cur.lastrowid
+                  cur.close()
+                  conn.close()
+
+                  return {
+                      "statusCode": 200,
+                      "headers": {"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
+                      "body": json.dumps({"message": "I
