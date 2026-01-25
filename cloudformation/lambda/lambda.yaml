@@ -1,4 +1,4 @@
-AWSTemplateFormatVersion: "2010-09-09"
+WSTemplateFormatVersion: "2010-09-09"
 Description: Lambda that inserts API Gateway request into MySQL RDS (hardcoded creds for testing)
 
 Parameters:
@@ -6,19 +6,19 @@ Parameters:
     Type: String
     Default: visitor-insert-lambda
 
-  DB_HOST:
+  DBHOST:
     Type: String
     Default: rdslab-mysql-db.cf2a4aqmaacc.us-east-2.rds.amazonaws.com
 
-  DB_NAME:
+  DBNAME:
     Type: String
     Default: rdslabdb
 
-  DB_USER:
+  DBUSER:
     Type: String
     Default: dbadmin
 
-  DB_PASSWORD:
+  DBPASSWORD:
     Type: String
     NoEcho: true
     Default: "ChangeMe123!"
@@ -59,10 +59,10 @@ Resources:
       MemorySize: 256
       Environment:
         Variables:
-          DB_HOST: !Ref DB_HOST
-          DB_NAME: !Ref DB_NAME
-          DB_USER: !Ref DB_USER
-          DB_PASS: !Ref DB_PASSWORD
+          DB_HOST: !Ref DBHOST
+          DB_NAME: !Ref DBNAME
+          DB_USER: !Ref DBUSER
+          DB_PASS: !Ref DBPASSWORD
       Layers:
         # mysql-connector for python3.12 (same layer you used)
         - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
@@ -114,6 +114,11 @@ Resources:
                       (ip_addr, city, state, country)
                   )
                   conn.commit()
+                                    # Get total visitor count
+                  cur.execute("SELECT COUNT(*) AS total FROM VISITOR_LOG")
+                  count_row = cur.fetchone()
+                  visitor_count = count_row['total'] if count_row else 0
+                  
                   inserted_id = cur.lastrowid
                   cur.close()
                   conn.close()
@@ -121,7 +126,12 @@ Resources:
                   return {
                       "statusCode": 200,
                       "headers": {"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
-                      "body": json.dumps({"message": "Inserted", "id": inserted_id, "ip": ip_addr})
+                      "body": json.dumps({
+                          "message": "Check-in successful!",
+                          "visitor_count": visitor_count,
+                          "id": inserted_id,
+                          "ip": ip_addr
+                      })
                   }
               except Exception as e:
                   print("DB ERROR:", str(e))
@@ -138,3 +148,4 @@ Outputs:
     Value: !GetAtt LambdaExecutionRole.Arn
   LambdaSecurityGroupId:
     Value: !Ref LambdaSecurityGroup
+    
