@@ -1,43 +1,67 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: API Gateway HTTP API → Lambda proxy (reads S3 → writes RDS)
+Description: HTTP API Gateway with POST /checkin ? Visitor Insert Lambda (proxy integration)
 
 Parameters:
   ProjectName:
     Type: String
-    Default: my-app
+    Default: visitor-app
   Environment:
     Type: String
     Default: dev
   LambdaFunctionArn:
     Type: String
-    Description: ARN of your Lambda that handles S3 read + RDS insert
+    Description: ARN of the visitor-insert-lambda from Lambda-Test stack
 
 Resources:
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
-      Name: !Sub "${ProjectName}-${Environment}-api"
+      Name: !Sub "${ProjectName}-${Environment}-http-api"
       ProtocolType: HTTP
       CorsConfiguration:
-        AllowOrigins: ['*']           # Tighten in prod
-        AllowMethods: ['GET','POST','OPTIONS']
-        AllowHeaders: ['Content-Type','Authorization']
+        AllowOrigins: ['*']                     # Tighten to your S3/CloudFront domain in production
+        AllowMethods: ['POST', 'OPTIONS']
+        AllowHeaders: ['Content-Type']
+        MaxAge: 300
 
-  LambdaIntegration:
+  # Integration shared by both routes
+  CheckinIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
       ApiId: !Ref HttpApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !Ref LambdaFunctionArn
       PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 29000
 
-  CatchAllRoute:
+  # Main route: POST /checkin
+  PostCheckinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /checkin'
+      Target: !Sub 'integrations/${CheckinIntegration}'
+      AuthorizationType: NONE
+
+  # CORS preflight route
+  OptionsCheckinRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'OPTIONS /checkin'
+      Target: !Sub 'integrations/${CheckinIntegration}'
+      AuthorizationType: NONE
+
+  # Optional fallback for any other path/method ? helps debugging
+  DefaultRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: $default
-      Target: !Sub "integrations/${LambdaIntegration}"
+      Target: !Sub 'integrations/${CheckinIntegration}'
+      AuthorizationType: NONE
 
+  # Stage (auto-deploy for simplicity)
   DefaultStage:
     Type: AWS::ApiGatewayV2::Stage
     Properties:
@@ -45,14 +69,19 @@ Resources:
       StageName: $default
       AutoDeploy: true
 
-  InvokePermission:
+  # Allow API Gateway to invoke the Lambda
+  LambdaInvokePermission:
     Type: AWS::Lambda::Permission
+    DependsOn: HttpApi
     Properties:
       FunctionName: !Select [6, !Split [':', !Ref LambdaFunctionArn]]
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/*'
 
 Outputs:
-  ApiUrl:
-    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  ApiEndpoint:
+    Description: Invoke URL ? use this in app.js as apiUrl = "${ApiEndpoint}/checkin"
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  ApiId:
+    Value: !Ref HttpApi
