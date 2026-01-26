@@ -1,139 +1,48 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>High Availability Project</title>
-    <style>
-        body { 
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
-            text-align: center; 
-            margin-top: 40px; 
-            
-            /* BACKGROUND IMAGE: Abstract Network / Tech Theme */
-            background-image: url('https://images.unsplash.com/photo-1451187580459-43490279c0fa?q=80&w=2072&auto=format&fit=crop');
-            
-            background-size: cover;
-            background-repeat: no-repeat;
-            background-attachment: fixed;
-            background-position: center;
-        }
-
-        .container {
-            /* RGBA FOR TRANSPARENCY (0.85 opacity) */
-            background-color: rgba(255, 255, 255, 0.85);
-            
-            width: 60%;
-            margin: auto;
-            padding: 30px 30px 60px 30px;
-            border-radius: 10px;
-            box-shadow: 0px 10px 25px rgba(0,0,0,0.7);
-            backdrop-filter: blur(5px);
-        }
-        
-        h1 { color: #232f3e; }
-        h3 { color: #555; margin-bottom: 5px; }
-        .team-list {
-            list-style-type: none; padding: 0; font-size: 18px; margin-bottom: 30px; color: #333;
-        }
-        .team-list li { margin: 5px 0; font-weight: 500; }
-        
-        button { 
-            padding: 12px 24px; font-size: 16px; cursor: pointer; 
-            background-color: #ff9900; color: white; border: none; border-radius: 5px;
-            transition: background-color 0.3s;
-            box-shadow: 0px 4px 6px rgba(0,0,0,0.2);
-        }
-        button:hover { background-color: #ec8b00; }
-        
-        #message { margin-top: 25px; margin-bottom: 10px; font-weight: bold; font-size: 18px; min-height: 25px;}
-        #location-display { color: #555; font-size: 14px; margin-bottom: 20px; min-height: 20px;}
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visitor Sequence Portal</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap" rel="stylesheet">
 </head>
 <body>
+    <div class="mesh-bg"></div>
+    
     <div class="container">
-        <h1>Mission: (Highly) Available!</h1>
-        
-        <h3>Team Members</h3>
-        <ul class="team-list">
-            <li>Balaji Lakshman</li>
-            <li>Dale Smith</li>
-            <li>Kleb Dorelien</li>
-            <li>Michael Sullivan</li>
-            <li>Sai Thulluru</li>
-        </ul>
-        <hr style="width: 50%; opacity: 0.3;">
-        
-        <p>Click the button below to check in and see the visitor count.</p>
-        
-        <button onclick="collectDataAndSend()">Check In</button>
-        
-        <p id="message"></p>
-        <p id="location-display"></p>
+        <div class="glass-card">
+            <h1>Join the Sequence</h1>
+            <p>Assign yourself the next unique ID in our database.</p>
+            <button id="submitBtn">Get My ID</button>
+            
+            <div id="registerResult" class="hidden result-box">
+                <p>Registration Successful!</p>
+                <div class="id-display">ID: <span id="newId">--</span></div>
+            </div>
+        </div>
+
+        <div class="glass-card">
+            <h1>Lookup Visitor</h1>
+            <p>Enter an ID to fetch location data from RDS.</p>
+            <div class="search-group">
+                <input type="number" id="lookupId" placeholder="Enter ID number...">
+                <button id="fetchBtn">Fetch</button>
+            </div>
+
+            <div id="fetchResult" class="hidden info-display">
+                <div class="info-row">
+                    <span>Location:</span>
+                    <strong id="resLoc">--</strong>
+                </div>
+                <div class="info-row">
+                    <span>IP Address:</span>
+                    <strong id="resIp">--</strong>
+                </div>
+            </div>
+        </div>
     </div>
 
-    <script>
-        const apiUrl = "https://2wl2xu817c.execute-api.us-east-1.amazonaws.com";
-
-        async function collectDataAndSend() {
-            const msg = document.getElementById('message');
-            const loc = document.getElementById('location-display');
-            
-            msg.style.color = "#0073bb";
-            msg.innerText = "Processing...";
-            loc.innerText = "Locating...";
-            
-            // 1. Safe Mode Location Check
-            let userLocation = { city: "Unknown", region: "Unknown", country_name: "Unknown", ip: "0.0.0.0" };
-            
-            try {
-                // Switching to 'ip-api.com' which works better with HTTP sites
-                const locationResponse = await fetch('http://ip-api.com/json/');
-                
-                if (locationResponse.ok) {
-                    const data = await locationResponse.json();
-                    
-                    // This specific API uses slightly different names (regionName instead of region)
-                    userLocation.city = data.city;
-                    userLocation.region = data.regionName;
-                    userLocation.country_name = data.country;
-                    userLocation.ip = data.query; // This API calls IP 'query'
-
-                    loc.innerText = `Detected: ${userLocation.city}, ${userLocation.region}`;
-                } else {
-                    loc.innerText = "Location service unavailable (using defaults)";
-                }
-            } catch (e) {
-                console.log("Location blocked, using defaults.");
-                loc.innerText = "Location detection blocked (using defaults)";
-            }
-
-            // 2. Send Data to AWS
-            try {
-                const payload = {
-                    city: userLocation.city,
-                    state: userLocation.region,
-                    country: userLocation.country_name,
-                    ip: userLocation.ip
-                };
-
-                const response = await fetch(apiUrl, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-
-                if (!response.ok) throw new Error(`Status: ${response.status}`);
-                
-                const data = await response.json();
-                
-                msg.style.color = "green";
-                msg.innerText = `✓ Success! You are Visitor #${data.visitor_count}.`;
-                
-            } catch (error) {
-                msg.style.color = "red";
-                msg.innerText = "⚠ Error: " + error.message;
-            }
-        }
-    </script>
+    <script src="app.js"></script>
 </body>
 </html>
