@@ -1,87 +1,68 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: HTTP API Gateway with POST /checkin ? Visitor Insert Lambda (proxy integration)
+Description: API Gateway for Visitor App with CORS and Logging.
 
 Parameters:
-  ProjectName:
-    Type: String
-    Default: visitor-app
-  Environment:
-    Type: String
-    Default: dev
-  LambdaFunctionArn:
-    Type: String
-    Description: ARN of the visitor-insert-lambda from Lambda-Test stack
+  ProjectName: { Type: String, Default: visitor-app }
+  Environment: { Type: String, Default: dev }
+  LambdaStackName: { Type: String, Default: visitor-insert-lambda }
 
 Resources:
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/apis/${ProjectName}-${Environment}-access-logs"
+      RetentionInDays: 7
+
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
-      Name: !Sub "${ProjectName}-${Environment}-http-api"
+      Name: !Sub "${ProjectName}-${Environment}-api"
       ProtocolType: HTTP
       CorsConfiguration:
-        AllowOrigins: ['*']                     # Tighten to your S3/CloudFront domain in production
-        AllowMethods: ['POST', 'OPTIONS']
+        AllowOrigins: ['*']
+        AllowMethods: ['GET','POST','OPTIONS']
         AllowHeaders: ['Content-Type']
-        MaxAge: 300
 
-  # Integration shared by both routes
-  CheckinIntegration:
+  LambdaIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
       ApiId: !Ref HttpApi
       IntegrationType: AWS_PROXY
-      IntegrationUri: !Ref LambdaFunctionArn
+      IntegrationUri: !ImportValue { "Fn::Sub": "${LambdaStackName}-VisitorLambdaArn" }
       PayloadFormatVersion: '2.0'
-      TimeoutInMillis: 29000
 
-  # Main route: POST /checkin
-  PostCheckinRoute:
+  PostRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref HttpApi
-      RouteKey: 'POST /checkin'
-      Target: !Sub 'integrations/${CheckinIntegration}'
-      AuthorizationType: NONE
+      RouteKey: "POST /register"
+      Target: !Sub "integrations/${LambdaIntegration}"
 
-  # CORS preflight route
-  OptionsCheckinRoute:
+  GetRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref HttpApi
-      RouteKey: 'OPTIONS /checkin'
-      Target: !Sub 'integrations/${CheckinIntegration}'
-      AuthorizationType: NONE
+      RouteKey: "GET /register"
+      Target: !Sub "integrations/${LambdaIntegration}"
 
-  # Optional fallback for any other path/method ? helps debugging
-  DefaultRoute:
-    Type: AWS::ApiGatewayV2::Route
-    Properties:
-      ApiId: !Ref HttpApi
-      RouteKey: $default
-      Target: !Sub 'integrations/${CheckinIntegration}'
-      AuthorizationType: NONE
-
-  # Stage (auto-deploy for simplicity)
   DefaultStage:
     Type: AWS::ApiGatewayV2::Stage
     Properties:
       ApiId: !Ref HttpApi
-      StageName: $default
+      StageName: '$default'
       AutoDeploy: true
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId", "ip":"$context.identity.sourceIp", "method":"$context.httpMethod", "status":"$context.status"}'
 
-  # Allow API Gateway to invoke the Lambda
-  LambdaInvokePermission:
+  InvokePermission:
     Type: AWS::Lambda::Permission
-    DependsOn: HttpApi
     Properties:
-      FunctionName: !Select [6, !Split [':', !Ref LambdaFunctionArn]]
+      FunctionName: !ImportValue { "Fn::Sub": "${LambdaStackName}-VisitorLambdaArn" }
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/*'
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
 
 Outputs:
-  ApiEndpoint:
-    Description: Invoke URL ? use this in app.js as apiUrl = "${ApiEndpoint}/checkin"
-    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
-  ApiId:
-    Value: !Ref HttpApi
+  LogEndpoint:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/register"
