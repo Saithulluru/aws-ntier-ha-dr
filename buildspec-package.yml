@@ -1,0 +1,30 @@
+version: 0.2
+
+env:
+  variables:
+    MASTER_TEMPLATE: "cfn/main-stack.yml"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      pip install cfn-lint
+
+  pre_build:
+    commands:
+      echo "Linting CloudFormation templates..."
+      cfn-lint cfn/*.yml cfn/*.yaml || exit 1
+
+  build:
+    commands:
+      echo "Packaging nested templates to S3..."
+      # TEMPLATE_BUCKET is a CodeBuild env var you set in the project
+      aws cloudformation package \
+        --template-file ${MASTER_TEMPLATE} \
+        --s3-bucket ${TEMPLATE_BUCKET} \
+        --output-template-file packaged.yaml
+
+artifacts:
+  files:
+    - packaged.yaml

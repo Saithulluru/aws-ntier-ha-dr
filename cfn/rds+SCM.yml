@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: MySQL RDS (private) + Secrets Manager + schema init Lambda
+
+Parameters:
+  DBName:
+    Type: String
+    Default: rdslabdb
+
+  DBUser:
+    Type: String
+    Default: dbadmin
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+
+  AllocatedStorage:
+    Type: Number
+    Default: 20
+
+  EngineVersion:
+    Type: String
+    Default: "8.0"
+
+Resources:
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group for MySQL RDS
+      SubnetIds:
+        - !ImportValue PrivateSubnet1Id
+        - !ImportValue PrivateSubnet2Id
+
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for DB init Lambda and app Lambdas
+      VpcId: !ImportValue VpcId
+
+  RDSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow MySQL access from Lambda SG
+      VpcId: !ImportValue VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${AWS::StackName}-mysql-credentials"
+      Description: "Master credentials for MySQL RDS"
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${DBUser}"}'
+        GenerateStringKey: "password"
+        PasswordLength: 24
+        ExcludeCharacters: '"@/\'
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-mysql-credentials"
+
+  MySQLDB:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub "${AWS::StackName}-mysql"
+      Engine: mysql
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: !Ref AllocatedStorage
+      DBName: !Ref DBName
+
+      # Use dynamic reference (CloudFormation resolves from Secrets Manager)
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:password}}"
+
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups: [!Ref RDSSecurityGroup]
+      MultiAZ: true
+
+  DBInitLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Logs + VPC ENI management
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: ReadDBSecret
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref DBSecret
+
+  DBInitLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-db-schema-init"
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt DBInitLambdaRole.Arn
+      Timeout: 120
+      Environment:
+        Variables:
+          DB_SECRET_ARN: !Ref DBSecret
+      Layers:
+        - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
+      VpcConfig:
+        SubnetIds:
+          - !ImportValue PrivateSubnet1Id
+          - !ImportValue PrivateSubnet2Id
+        SecurityGroupIds: [!Ref LambdaSecurityGroup]
+      Code:
+        ZipFile: |
+          import json, boto3, mysql.connector, urllib3, os
+          http = urllib3.PoolManager()
+          sm = boto3.client("secretsmanager")
+
+          def _cfn_respond(event, context, status, reason=""):
+              body = json.dumps({
+                  "Status": status,
+                  "Reason": reason or "Schema init",
+                  "PhysicalResourceId": context.log_stream_name,
+                  "StackId": event["StackId"],
+                  "RequestId": event["RequestId"],
+                  "LogicalResourceId": event["LogicalResourceId"],
+                  "Data": {}
+              })
+              http.request("PUT", event["ResponseURL"], body=body.encode("utf-8"))
+
+          def _signal_wait(url, status):
+              body = json.dumps({"Status": status, "Reason": "Schema Complete", "UniqueId": "DBInit", "Data": "Table Created"})
+              http.request("PUT", url, body=body.encode("utf-8"))
+
+          def handler(event, context):
+              if event.get("RequestType") == "Delete":
+                  return _cfn_respond(event, context, "SUCCESS")
+
+              try:
+                  props = event["ResourceProperties"]
+                  secret_arn = os.environ["DB_SECRET_ARN"]
+                  secret = sm.get_secret_value(SecretId=secret_arn)
+                  creds = json.loads(secret["SecretString"])
+                  user = creds["username"]
+                  password = creds["password"]
+
+                  conn = mysql.connector.connect(
+                      host=props["DBEndpoint"],
+                      user=user,
+                      password=password,
+                      database=props["DBName"],
+                      connect_timeout=10
+                  )
+                  cur = conn.cursor()
+                  cur.execute("""
+                      CREATE TABLE IF NOT EXISTS VISITOR_LOG (
+                        ID INT NOT NULL AUTO_INCREMENT,
+                        CHECK_IN_TIME TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        IP_ADDRESS VARCHAR(45),
+                        CITY_NAME VARCHAR(100),
+                        STATE VARCHAR(100),
+                        COUNTRY VARCHAR(100),
+                        PRIMARY KEY (ID)
+                      );
+                  """)
+                  conn.commit()
+                  cur.close()
+                  conn.close()
+
+                  _signal_wait(props["WaitHandleUrl"], "SUCCESS")
+                  _cfn_respond(event, context, "SUCCESS")
+              except Exception as e:
+                  print(e)
+                  _cfn_respond(event, context, "FAILED", str(e))
+
+  WaitHandle:
+    Type: AWS::CloudFormation::WaitConditionHandle
+
+  InitWaitCondition:
+    Type: AWS::CloudFormation::WaitCondition
+    Properties:
+      Handle: !Ref WaitHandle
+      Timeout: "1200"
+      Count: 1
+
+  CreateVisitorLogTable:
+    Type: Custom::DatabaseSetup
+    DependsOn: MySQLDB
+    Properties:
+      ServiceToken: !GetAtt DBInitLambda.Arn
+      DBEndpoint: !GetAtt MySQLDB.Endpoint.Address
+      DBName: !Ref DBName
+      WaitHandleUrl: !Ref WaitHandle
+
+Outputs:
+  StackName:
+    Value: !Ref AWS::StackName
+
+  RDSEndpoint:
+    Value: !GetAtt MySQLDB.Endpoint.Address
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSEndpoint"
+
+  RDSPort:
+    Value: !GetAtt MySQLDB.Endpoint.Port
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSPort"
+
+  DBName:
+    Value: !Ref DBName
+    Export:
+      Name: !Sub "${AWS::StackName}-DBName"
+
+  DBUser:
+    Value: !Ref DBUser
+    Export:
+      Name: !Sub "${AWS::StackName}-DBUser"
+
+  DBSecretArn:
+    Value: !Ref DBSecret
+    Export:
+      Name: !Sub "${AWS::StackName}-DBSecretArn"
+
+  LambdaSecurityGroupId:
+    Value: !Ref LambdaSecurityGroup
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaSecurityGroupId"
