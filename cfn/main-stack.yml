@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Master Stack - VPC + RDS/Secrets + Visitor Lambda + HTTP API + S3/CloudFront
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+
+Resources:
+  VPC:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      # Local file path (same folder). `aws cloudformation package` will upload and rewrite this to an S3 URL.
+      TemplateURL: vpc-stack.yml
+
+  Database:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: VPC
+    Properties:
+      TemplateURL: rds+SCM.yml
+
+  LambdaBackend:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: Database
+    Properties:
+      TemplateURL: visitor-insert-lambda.yml
+      Parameters:
+        # visitor-insert-lambda.yml expects ONLY RDSStackName
+        RDSStackName: !GetAtt Database.Outputs.StackName
+
+  ApiGateway:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: LambdaBackend
+    Properties:
+      TemplateURL: HTTP+API-v2-stack.yml
+      Parameters:
+        Environment: !Ref Environment
+        LambdaStackName: !GetAtt LambdaBackend.Outputs.StackName
+
+  StaticSite:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: s3+OAC+CF-stack.yml
+
+Outputs:
+  ApiBaseUrl:
+    Value: !GetAtt ApiGateway.Outputs.ApiBaseUrl
+
+  RegisterEndpoint:
+    Value: !GetAtt ApiGateway.Outputs.RegisterEndpoint
+
+  SiteBucketName:
+    Value: !GetAtt StaticSite.Outputs.BucketName
+
+  CloudFrontDomainName:
+    Value: !GetAtt StaticSite.Outputs.CloudFrontDomainName
+
+  CloudFrontDistributionId:
+    Value: !GetAtt StaticSite.Outputs.CloudFrontDistributionId
