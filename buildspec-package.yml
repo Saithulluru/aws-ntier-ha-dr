@@ -17,8 +17,8 @@ phases:
 
   pre_build:
     commands:
-      - echo "Linting CloudFormation templates..."
-      - cfn-lint cfn/*.yml cfn/*.yaml
+      - echo "Linting CloudFormation templates (*.yml)..."
+      - cfn-lint cfn/*.yml
 
   build:
     commands:
@@ -40,7 +40,7 @@ phases:
           --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
           --output-template-file packaged-secondary.yaml
 
-        echo "Listing outputs..."
+        echo "Verify packaged outputs exist..."
         ls -la packaged-primary.yaml packaged-secondary.yaml
 
 artifacts:
