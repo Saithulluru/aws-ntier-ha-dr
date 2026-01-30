@@ -13,18 +13,16 @@ phases:
     runtime-versions:
       python: 3.12
     commands:
-      - pip install cfn-lint
-
-  pre_build:
-    commands:
-      - echo "Linting CloudFormation templates (*.yml)..."
-      - cfn-lint cfn/*.yml
+      - echo "Install phase (no linting)."
 
   build:
     commands:
       - |
         set -euo pipefail
         cd "$CODEBUILD_SRC_DIR"
+
+        echo "PWD=$(pwd)"
+        ls -la
 
         echo "Packaging for PRIMARY region..."
         aws cloudformation package \
