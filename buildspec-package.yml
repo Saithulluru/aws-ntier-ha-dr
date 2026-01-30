@@ -17,8 +17,10 @@ phases:
 
   pre_build:
     commands:
-      - echo "Linting CloudFormation templates (*.yml)..."
-      - cfn-lint cfn/*.yml
+      - echo "Linting CloudFormation templates..."
+      - cfn-lint -i W3002 W3005 cfn/*.yml
+       # W3002 is expected for local TemplateURL before `package`
+       # W3005 is just redundant DependsOn warnings
 
   build:
     commands:
@@ -40,7 +42,7 @@ phases:
           --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
           --output-template-file packaged-secondary.yaml
 
-        echo "Verify packaged outputs exist..."
+        echo "Listing outputs..."
         ls -la packaged-primary.yaml packaged-secondary.yaml
 
 artifacts:
