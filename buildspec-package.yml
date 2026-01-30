@@ -45,3 +45,5 @@ artifacts:
   files:
     - packaged-primary.yaml
     - packaged-secondary.yaml
+    - buildspec-deploy.yml
+    - buildspec-frontend.yml
