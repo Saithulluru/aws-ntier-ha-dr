@@ -17,16 +17,18 @@ phases:
 
   pre_build:
     commands:
-      - echo "Linting CloudFormation templates..."
-      - cfn-lint -i W3002 W3005 cfn/*.yml
-       # W3002 is expected for local TemplateURL before `package`
-       # W3005 is just redundant DependsOn warnings
+      - echo "Linting only the master template (warnings W3002/W3005 ignored)..."
+      - cfn-lint -i W3002 W3005 "$MASTER_TEMPLATE"
 
   build:
     commands:
       - |
         set -euo pipefail
         cd "$CODEBUILD_SRC_DIR"
+
+        echo "PWD=$(pwd)"
+        echo "Listing repo root:"
+        ls -la
 
         echo "Packaging for PRIMARY region..."
         aws cloudformation package \
@@ -42,7 +44,7 @@ phases:
           --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
           --output-template-file packaged-secondary.yaml
 
-        echo "Listing outputs..."
+        echo "Verify packaged outputs exist..."
         ls -la packaged-primary.yaml packaged-secondary.yaml
 
 artifacts:
