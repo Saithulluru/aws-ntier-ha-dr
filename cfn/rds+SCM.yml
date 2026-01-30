@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: MySQL RDS (private) + Secrets Manager + schema init Lambda
+Description: MySQL RDS (private) + Secrets Manager (with optional cross-region replica) + schema init Lambda
 
 Parameters:
   DBName:
@@ -21,6 +21,41 @@ Parameters:
   EngineVersion:
     Type: String
     Default: "8.0"
+
+  ProjectName:
+    Type: String
+    Default: visitor-app
+
+  Environment:
+    Type: String
+    Default: dev
+
+  DRMode:
+    Type: String
+    Default: primary
+    AllowedValues: [primary, secondary]
+
+  # Used only when DRMode=secondary (cross-region read replica source ARN)
+  PrimaryDbArn:
+    Type: String
+    Default: ""
+
+  # Stable secret name across regions (replicated from primary)
+  SecretName:
+    Type: String
+    Default: visitor-app-dev-mysql-credentials
+
+  # Region for Secrets Manager replication (only used in primary)
+  ReplicaRegion:
+    Type: String
+    Default: eu-west-2
+
+Conditions:
+  IsPrimary: !Equals [!Ref DRMode, primary]
+  HasPrimaryDbArn: !Not [!Equals [!Ref PrimaryDbArn, ""]]
+  CreateReplica: !And
+    - !Equals [!Ref DRMode, secondary]
+    - !Condition HasPrimaryDbArn
 
 Resources:
   DBSubnetGroup:
@@ -50,39 +85,59 @@ Resources:
 
   DBSecret:
     Type: AWS::SecretsManager::Secret
+    Condition: IsPrimary
     Properties:
-      Name: !Sub "${AWS::StackName}-mysql-credentials"
+      Name: !Ref SecretName
       Description: "Master credentials for MySQL RDS"
       GenerateSecretString:
         SecretStringTemplate: !Sub '{"username":"${DBUser}"}'
         GenerateStringKey: "password"
         PasswordLength: 24
         ExcludeCharacters: '"@/\'
+      ReplicaRegions:
+        - Region: !Ref ReplicaRegion
       Tags:
         - Key: Name
-          Value: !Sub "${AWS::StackName}-mysql-credentials"
+          Value: !Sub "${ProjectName}-${Environment}-mysql-credentials"
 
-  MySQLDB:
+  MySQLPrimary:
     Type: AWS::RDS::DBInstance
+    Condition: IsPrimary
     DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
     Properties:
-      DBInstanceIdentifier: !Sub "${AWS::StackName}-mysql"
+      DBInstanceIdentifier: !Sub "${ProjectName}-${Environment}-mysql-primary"
       Engine: mysql
       EngineVersion: !Ref EngineVersion
       DBInstanceClass: !Ref DBInstanceClass
       AllocatedStorage: !Ref AllocatedStorage
       DBName: !Ref DBName
-
-      # Use dynamic reference (CloudFormation resolves from Secrets Manager)
-      MasterUsername: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:username}}"
-      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DBSecret}:SecretString:password}}"
-
+      MasterUsername: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:password}}"
       DBSubnetGroupName: !Ref DBSubnetGroup
       VPCSecurityGroups: [!Ref RDSSecurityGroup]
       MultiAZ: true
+      PubliclyAccessible: false
+
+  MySQLReadReplica:
+    Type: AWS::RDS::DBInstance
+    Condition: CreateReplica
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub "${ProjectName}-${Environment}-mysql-replica-${AWS::Region}"
+      SourceDBInstanceIdentifier: !Ref PrimaryDbArn
+      Engine: mysql
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: !Ref DBInstanceClass
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups: [!Ref RDSSecurityGroup]
+      PubliclyAccessible: false
+      MultiAZ: false
 
   DBInitLambdaRole:
     Type: AWS::IAM::Role
+    Condition: IsPrimary
     Properties:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -91,7 +146,6 @@ Resources:
             Principal: { Service: lambda.amazonaws.com }
             Action: sts:AssumeRole
       ManagedPolicyArns:
-        # Logs + VPC ENI management
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
         - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
       Policies:
@@ -100,12 +154,12 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                Resource: !Ref DBSecret
+                Action: [secretsmanager:GetSecretValue]
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*"
 
   DBInitLambda:
     Type: AWS::Lambda::Function
+    Condition: IsPrimary
     Properties:
       FunctionName: !Sub "${AWS::StackName}-db-schema-init"
       Runtime: python3.12
@@ -114,7 +168,7 @@ Resources:
       Timeout: 120
       Environment:
         Variables:
-          DB_SECRET_ARN: !Ref DBSecret
+          DB_SECRET_NAME: !Ref SecretName
       Layers:
         - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
       VpcConfig:
@@ -150,8 +204,8 @@ Resources:
 
               try:
                   props = event["ResourceProperties"]
-                  secret_arn = os.environ["DB_SECRET_ARN"]
-                  secret = sm.get_secret_value(SecretId=secret_arn)
+                  secret_name = os.environ["DB_SECRET_NAME"]
+                  secret = sm.get_secret_value(SecretId=secret_name)
                   creds = json.loads(secret["SecretString"])
                   user = creds["username"]
                   password = creds["password"]
@@ -187,9 +241,11 @@ Resources:
 
   WaitHandle:
     Type: AWS::CloudFormation::WaitConditionHandle
+    Condition: IsPrimary
 
   InitWaitCondition:
     Type: AWS::CloudFormation::WaitCondition
+    Condition: IsPrimary
     Properties:
       Handle: !Ref WaitHandle
       Timeout: "1200"
@@ -197,10 +253,10 @@ Resources:
 
   CreateVisitorLogTable:
     Type: Custom::DatabaseSetup
-    DependsOn: MySQLDB
+    Condition: IsPrimary
     Properties:
       ServiceToken: !GetAtt DBInitLambda.Arn
-      DBEndpoint: !GetAtt MySQLDB.Endpoint.Address
+      DBEndpoint: !GetAtt MySQLPrimary.Endpoint.Address
       DBName: !Ref DBName
       WaitHandleUrl: !Ref WaitHandle
 
@@ -209,12 +265,18 @@ Outputs:
     Value: !Ref AWS::StackName
 
   RDSEndpoint:
-    Value: !GetAtt MySQLDB.Endpoint.Address
+    Value: !If
+      - IsPrimary
+      - !GetAtt MySQLPrimary.Endpoint.Address
+      - !If [CreateReplica, !GetAtt MySQLReadReplica.Endpoint.Address, ""]
     Export:
       Name: !Sub "${AWS::StackName}-RDSEndpoint"
 
   RDSPort:
-    Value: !GetAtt MySQLDB.Endpoint.Port
+    Value: !If
+      - IsPrimary
+      - !GetAtt MySQLPrimary.Endpoint.Port
+      - !If [CreateReplica, !GetAtt MySQLReadReplica.Endpoint.Port, ""]
     Export:
       Name: !Sub "${AWS::StackName}-RDSPort"
 
@@ -228,12 +290,22 @@ Outputs:
     Export:
       Name: !Sub "${AWS::StackName}-DBUser"
 
-  DBSecretArn:
-    Value: !Ref DBSecret
-    Export:
-      Name: !Sub "${AWS::StackName}-DBSecretArn"
-
   LambdaSecurityGroupId:
     Value: !Ref LambdaSecurityGroup
     Export:
       Name: !Sub "${AWS::StackName}-LambdaSecurityGroupId"
+
+  DBSecretName:
+    Value: !Ref SecretName
+    Export:
+      Name: !Sub "${AWS::StackName}-DBSecretName"
+
+  DBSecretArn:
+    Value: !If [IsPrimary, !Ref DBSecret, ""]
+    Export:
+      Name: !Sub "${AWS::StackName}-DBSecretArn"
+
+  PrimaryDbArn:
+    Value: !If [IsPrimary, !GetAtt MySQLPrimary.DBInstanceArn, ""]
+    Export:
+      Name: !Sub "${AWS::StackName}-PrimaryDbArn"

@@ -6,11 +6,46 @@ Parameters:
     Type: String
     Default: dev
 
+  ProjectName:
+    Type: String
+    Default: visitor-app
+
+  # primary = us-east-1, secondary = eu-west-2 (standby)
+  DRMode:
+    Type: String
+    Default: primary
+    AllowedValues:
+      - primary
+      - secondary
+
+  # Required only when DRMode=secondary (ARN of the primary DB instance)
+  PrimaryDbArn:
+    Type: String
+    Default: ""
+
+  # Region where Secrets Manager should create a replica (only used in primary)
+  ReplicaRegion:
+    Type: String
+    Default: eu-west-2
+
+  # S3 cross-region replication wiring (provided by pipeline / CLI)
+  # In PRIMARY: set ReplicationDestinationBucketArn to the SECONDARY bucket ARN
+  # In SECONDARY: set ReplicationSourceRoleArn to the PRIMARY replication role ARN
+  ReplicationDestinationBucketArn:
+    Type: String
+    Default: ""
+
+  ReplicationSourceRoleArn:
+    Type: String
+    Default: ""
+
+Conditions:
+  IsPrimary: !Equals [!Ref DRMode, primary]
+
 Resources:
   VPC:
     Type: AWS::CloudFormation::Stack
     Properties:
-      # Local file path (same folder). `aws cloudformation package` will upload and rewrite this to an S3 URL.
       TemplateURL: vpc-stack.yml
 
   Database:
@@ -18,6 +53,13 @@ Resources:
     DependsOn: VPC
     Properties:
       TemplateURL: rds+SCM.yml
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        DRMode: !Ref DRMode
+        PrimaryDbArn: !Ref PrimaryDbArn
+        SecretName: !Sub "${ProjectName}-${Environment}-mysql-credentials"
+        ReplicaRegion: !Ref ReplicaRegion
 
   LambdaBackend:
     Type: AWS::CloudFormation::Stack
@@ -25,8 +67,8 @@ Resources:
     Properties:
       TemplateURL: visitor-insert-lambda.yml
       Parameters:
-        # visitor-insert-lambda.yml expects ONLY RDSStackName
         RDSStackName: !GetAtt Database.Outputs.StackName
+        DBSecretName: !GetAtt Database.Outputs.DBSecretName
 
   ApiGateway:
     Type: AWS::CloudFormation::Stack
@@ -34,6 +76,7 @@ Resources:
     Properties:
       TemplateURL: HTTP+API-v2-stack.yml
       Parameters:
+        ProjectName: !Ref ProjectName
         Environment: !Ref Environment
         LambdaStackName: !GetAtt LambdaBackend.Outputs.StackName
 
@@ -41,6 +84,11 @@ Resources:
     Type: AWS::CloudFormation::Stack
     Properties:
       TemplateURL: s3+OAC+CF-stack.yml
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        ReplicationDestinationBucketArn: !Ref ReplicationDestinationBucketArn
+        ReplicationSourceRoleArn: !Ref ReplicationSourceRoleArn
 
 Outputs:
   ApiBaseUrl:
@@ -52,8 +100,17 @@ Outputs:
   SiteBucketName:
     Value: !GetAtt StaticSite.Outputs.BucketName
 
+  SiteBucketArn:
+    Value: !GetAtt StaticSite.Outputs.BucketArn
+
   CloudFrontDomainName:
     Value: !GetAtt StaticSite.Outputs.CloudFrontDomainName
 
   CloudFrontDistributionId:
     Value: !GetAtt StaticSite.Outputs.CloudFrontDistributionId
+
+  ReplicationRoleArn:
+    Value: !GetAtt StaticSite.Outputs.ReplicationRoleArn
+
+  PrimaryDbArnOut:
+    Value: !If [IsPrimary, !GetAtt Database.Outputs.PrimaryDbArn, ""]

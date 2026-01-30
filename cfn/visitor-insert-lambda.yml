@@ -10,6 +10,10 @@ Parameters:
     Type: String
     Default: lab-rds
 
+  DBSecretName:
+    Type: String
+    Default: visitor-app-dev-mysql-credentials
+
 Resources:
   LambdaExecutionRole:
     Type: AWS::IAM::Role
@@ -32,8 +36,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - secretsmanager:GetSecretValue
-                Resource:
-                  Fn::ImportValue: !Sub "${RDSStackName}-DBSecretArn"
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${DBSecretName}-*"
 
   VisitorInsertLambda:
     Type: AWS::Lambda::Function
@@ -51,8 +54,7 @@ Resources:
             Fn::ImportValue: !Sub "${RDSStackName}-RDSEndpoint"
           DB_NAME:
             Fn::ImportValue: !Sub "${RDSStackName}-DBName"
-          DB_SECRET_ARN:
-            Fn::ImportValue: !Sub "${RDSStackName}-DBSecretArn"
+          DB_SECRET_NAME: !Ref DBSecretName
 
       Layers:
         - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
@@ -103,8 +105,8 @@ Resources:
                   return {}
 
           def _get_db_creds():
-              secret_arn = os.environ["DB_SECRET_ARN"]
-              resp = sm.get_secret_value(SecretId=secret_arn)
+              secret_name = os.environ["DB_SECRET_NAME"]
+              resp = sm.get_secret_value(SecretId=secret_name)
               secret = json.loads(resp.get("SecretString", "{}"))
               return secret["username"], secret["password"]
 
@@ -115,7 +117,6 @@ Resources:
                   or "GET"
               )
 
-              # CORS preflight (extra safe)
               if method == "OPTIONS":
                   return _resp(200, {"ok": True})
 
@@ -161,7 +162,6 @@ Resources:
                           "ip": ip_addr
                       })
 
-                  # GET: lookup by id
                   params = event.get("queryStringParameters") or {}
                   target_id = params.get("id")
                   if not target_id:

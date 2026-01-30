@@ -1,0 +1,92 @@
+version: 0.2
+
+env:
+  variables:
+    PRIMARY_REGION: "us-east-1"
+    SECONDARY_REGION: "eu-west-2"
+    PRIMARY_STACK_NAME: "visitor-app-dev-primary"
+    SECONDARY_STACK_NAME: "visitor-app-dev-secondary"
+    PROJECT_NAME: "visitor-app"
+    ENVIRONMENT: "dev"
+    REPLICA_REGION: "eu-west-2"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      echo "Install jq..."
+      yum -y install jq >/dev/null 2>&1 || true
+
+  build:
+    commands:
+      set -euo pipefail
+
+      echo "1) Deploy SECONDARY (standby) first to create its S3 bucket + CloudFront..."
+      aws cloudformation deploy \
+        --region "${SECONDARY_REGION}" \
+        --template-file packaged-secondary.yaml \
+        --stack-name "${SECONDARY_STACK_NAME}" \
+        --capabilities CAPABILITY_NAMED_IAM \
+        --no-fail-on-empty-changeset \
+        --parameter-overrides \
+          ProjectName="${PROJECT_NAME}" \
+          Environment="${ENVIRONMENT}" \
+          DRMode="secondary" \
+          PrimaryDbArn="" \
+          ReplicaRegion="${REPLICA_REGION}" \
+          ReplicationDestinationBucketArn="" \
+          ReplicationSourceRoleArn=""
+
+      echo "Read SECONDARY bucket ARN..."
+      SEC_JSON=$(aws cloudformation describe-stacks --region "${SECONDARY_REGION}" --stack-name "${SECONDARY_STACK_NAME}")
+      SECONDARY_BUCKET_ARN=$(echo "$SEC_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketArn") | .OutputValue')
+      echo "SECONDARY_BUCKET_ARN=$SECONDARY_BUCKET_ARN"
+
+      echo "2) Deploy PRIMARY with replication destination bucket ARN and Secrets replica region..."
+      aws cloudformation deploy \
+        --region "${PRIMARY_REGION}" \
+        --template-file packaged-primary.yaml \
+        --stack-name "${PRIMARY_STACK_NAME}" \
+        --capabilities CAPABILITY_NAMED_IAM \
+        --no-fail-on-empty-changeset \
+        --parameter-overrides \
+          ProjectName="${PROJECT_NAME}" \
+          Environment="${ENVIRONMENT}" \
+          DRMode="primary" \
+          PrimaryDbArn="" \
+          ReplicaRegion="${REPLICA_REGION}" \
+          ReplicationDestinationBucketArn="${SECONDARY_BUCKET_ARN}" \
+          ReplicationSourceRoleArn=""
+
+      echo "Read PRIMARY replication role ARN + PRIMARY DB ARN..."
+      PRI_JSON=$(aws cloudformation describe-stacks --region "${PRIMARY_REGION}" --stack-name "${PRIMARY_STACK_NAME}")
+
+      # IMPORTANT: these keys must match main-stack.yml Outputs
+      PRIMARY_REPL_ROLE_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="ReplicationRoleArn") | .OutputValue')
+      PRIMARY_DB_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="PrimaryDbArnOut") | .OutputValue')
+
+      echo "PRIMARY_REPL_ROLE_ARN=$PRIMARY_REPL_ROLE_ARN"
+      echo "PRIMARY_DB_ARN=$PRIMARY_DB_ARN"
+
+      echo "3+4) Update SECONDARY: allow replication from PRIMARY role + create DB read replica using PRIMARY DB ARN..."
+      aws cloudformation deploy \
+        --region "${SECONDARY_REGION}" \
+        --template-file packaged-secondary.yaml \
+        --stack-name "${SECONDARY_STACK_NAME}" \
+        --capabilities CAPABILITY_NAMED_IAM \
+        --no-fail-on-empty-changeset \
+        --parameter-overrides \
+          ProjectName="${PROJECT_NAME}" \
+          Environment="${ENVIRONMENT}" \
+          DRMode="secondary" \
+          PrimaryDbArn="${PRIMARY_DB_ARN}" \
+          ReplicaRegion="${REPLICA_REGION}" \
+          ReplicationDestinationBucketArn="" \
+          ReplicationSourceRoleArn="${PRIMARY_REPL_ROLE_ARN}"
+
+      echo "Done infra. Frontend upload is a separate pipeline/job (run only once in PRIMARY)."
+
+artifacts:
+  files:
+    - '**/*'
