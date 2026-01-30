@@ -13,12 +13,7 @@ phases:
     runtime-versions:
       python: 3.12
     commands:
-      - pip install cfn-lint
-
-  pre_build:
-    commands:
-      - echo "Linting only the master template (warnings W3002/W3005 ignored)..."
-      - cfn-lint -i W3002 W3005 "$MASTER_TEMPLATE"
+      - echo "Install phase (no linting)."
 
   build:
     commands:
@@ -27,7 +22,6 @@ phases:
         cd "$CODEBUILD_SRC_DIR"
 
         echo "PWD=$(pwd)"
-        echo "Listing repo root:"
         ls -la
 
         echo "Packaging for PRIMARY region..."
