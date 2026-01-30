@@ -10,36 +10,42 @@ phases:
     runtime-versions:
       python: 3.12
     commands:
-      echo "Install jq..."
-      yum -y install jq >/dev/null 2>&1 || true
+      - |
+        set -e
+        echo "Install jq..."
+        yum -y install jq >/dev/null 2>&1 || true
 
   build:
     commands:
-      set -euo pipefail
+      - |
+        set -euo pipefail
 
-      echo "Reading outputs from master stack (PRIMARY)..."
-      STACK_JSON=$(aws cloudformation describe-stacks --region "${PRIMARY_REGION}" --stack-name "${MASTER_STACK_NAME_PRIMARY}")
+        echo "PWD=$(pwd)"
+        ls -la
 
-      API_URL=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="RegisterEndpoint") | .OutputValue')
-      SITE_BUCKET=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketName") | .OutputValue')
-      CF_DIST_ID=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="CloudFrontDistributionId") | .OutputValue')
+        echo "Reading outputs from master stack (PRIMARY)..."
+        STACK_JSON=$(aws cloudformation describe-stacks --region "${PRIMARY_REGION}" --stack-name "${MASTER_STACK_NAME_PRIMARY}")
 
-      echo "API_URL from stack = $API_URL"
-      echo "SITE_BUCKET = $SITE_BUCKET"
-      echo "CF_DIST_ID = $CF_DIST_ID"
+        API_URL=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="RegisterEndpoint") | .OutputValue')
+        SITE_BUCKET=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketName") | .OutputValue')
+        CF_DIST_ID=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="CloudFrontDistributionId") | .OutputValue')
 
-      API_URL=$(echo "$API_URL" | sed 's#/*$##')
-      if [[ "$API_URL" != *"/register" ]]; then
-        API_URL="${API_URL}/register"
-      fi
+        echo "API_URL from stack = $API_URL"
+        echo "SITE_BUCKET = $SITE_BUCKET"
+        echo "CF_DIST_ID = $CF_DIST_ID"
 
-      echo "Final API_URL = $API_URL"
+        API_URL=$(echo "$API_URL" | sed 's#/*$##')
+        if [[ "$API_URL" != *"/register" ]]; then
+          API_URL="${API_URL}/register"
+        fi
 
-      echo "Replacing placeholder in app.js..."
-      sed -i "s#const API_URL = \"__API_URL__\";#const API_URL = \"${API_URL}\";#g" app/app.js
+        echo "Final API_URL = $API_URL"
 
-      echo "Uploading site to S3..."
-      aws s3 sync app/ "s3://${SITE_BUCKET}/" --delete
+        echo "Replacing placeholder in app.js..."
+        sed -i "s#const API_URL = \"__API_URL__\";#const API_URL = \"${API_URL}\";#g" app/app.js
 
-      echo "Invalidating CloudFront cache..."
-      aws cloudfront create-invalidation --distribution-id "${CF_DIST_ID}" --paths "/*"
+        echo "Uploading site to S3..."
+        aws s3 sync app/ "s3://${SITE_BUCKET}/" --delete
+
+        echo "Invalidating CloudFront cache..."
+        aws cloudfront create-invalidation --distribution-id "${CF_DIST_ID}" --paths "/*"
