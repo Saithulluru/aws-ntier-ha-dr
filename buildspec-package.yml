@@ -22,23 +22,26 @@ phases:
 
   build:
     commands:
-      - set -euo pipefail
-      - echo "PWD=$(pwd)"
-      - ls -la
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR"
 
-      - echo "Packaging for PRIMARY region..."
-      - aws cloudformation package --region "${PRIMARY_REGION}" --template-file "${MASTER_TEMPLATE}" --s3-bucket "${TEMPLATE_BUCKET_PRIMARY}" --output-template-file packaged-primary.yaml
+        echo "Packaging for PRIMARY region..."
+        aws cloudformation package \
+          --region "${PRIMARY_REGION}" \
+          --template-file "${MASTER_TEMPLATE}" \
+          --s3-bucket "${TEMPLATE_BUCKET_PRIMARY}" \
+          --output-template-file packaged-primary.yaml
 
-      - echo "Packaging for SECONDARY region..."
-      - aws cloudformation package --region "${SECONDARY_REGION}" --template-file "${MASTER_TEMPLATE}" --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" --output-template-file packaged-secondary.yaml
+        echo "Packaging for SECONDARY region..."
+        aws cloudformation package \
+          --region "${SECONDARY_REGION}" \
+          --template-file "${MASTER_TEMPLATE}" \
+          --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
+          --output-template-file packaged-secondary.yaml
 
-  post_build:
-    commands:
-      - echo "Verify packaged outputs exist..."
-      - ls -la
-      - test -f packaged-primary.yaml
-      - test -f packaged-secondary.yaml
-      - echo "OK: Packaged templates created."
+        echo "Listing outputs..."
+        ls -la packaged-primary.yaml packaged-secondary.yaml
 
 artifacts:
   files:
