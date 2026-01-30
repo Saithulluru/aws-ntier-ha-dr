@@ -3,6 +3,10 @@ version: 0.2
 env:
   variables:
     MASTER_TEMPLATE: "cfn/main-stack.yml"
+    PRIMARY_REGION: "us-east-1"
+    SECONDARY_REGION: "eu-west-2"
+    TEMPLATE_BUCKET_PRIMARY: "dr-ntier-cfn-templates-use1-bucket"
+    TEMPLATE_BUCKET_SECONDARY: "dr-ntier-cfn-templates-euw2-bucket"
 
 phases:
   install:
@@ -18,13 +22,23 @@ phases:
 
   build:
     commands:
-      echo "Packaging nested templates to S3..."
-      # TEMPLATE_BUCKET is a CodeBuild env var you set in the project
+      set -euo pipefail
+
+      echo "Packaging for PRIMARY region..."
       aws cloudformation package \
-        --template-file ${MASTER_TEMPLATE} \
-        --s3-bucket ${TEMPLATE_BUCKET} \
-        --output-template-file packaged.yaml
+        --region "${PRIMARY_REGION}" \
+        --template-file "${MASTER_TEMPLATE}" \
+        --s3-bucket "${TEMPLATE_BUCKET_PRIMARY}" \
+        --output-template-file packaged-primary.yaml
+
+      echo "Packaging for SECONDARY region..."
+      aws cloudformation package \
+        --region "${SECONDARY_REGION}" \
+        --template-file "${MASTER_TEMPLATE}" \
+        --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
+        --output-template-file packaged-secondary.yaml
 
 artifacts:
   files:
-    - packaged.yaml
+    - packaged-primary.yaml
+    - packaged-secondary.yaml

@@ -1,0 +1,27 @@
+# macOS system files
+.DS_Store
+
+# Python environment & cache
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.env
+
+# AWS & CloudFormation artifacts
+.aws/
+.cfn/
+rendered_templates/
+*.sync.json
+
+# Tool-specific (VS Code / PyCharm)
+.vscode/
+.idea/
+
+# Distribution / Packaging
+build/
+dist/
+*.egg-info/
+

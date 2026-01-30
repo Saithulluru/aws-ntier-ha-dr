@@ -1,24 +1,58 @@
-AWSTemplateFormatVersion: "2010-09-09"
-Description: Private S3 bucket served via CloudFront using Origin Access Control (OAC)
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private S3 bucket served via CloudFront using Origin Access Control (OAC) + optional cross-region replication
 
 Parameters:
   PriceClass:
     Type: String
     Default: PriceClass_100
-    AllowedValues:
-      - PriceClass_100
+    AllowedValues: [PriceClass_100]
+
+  ProjectName:
+    Type: String
+    Default: visitor-app
+
+  Environment:
+    Type: String
+    Default: dev
+
+  ReplicationDestinationBucketArn:
+    Type: String
+    Default: ''
+
+  ReplicationSourceRoleArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  IsReplicationSource: !Not [!Equals [!Ref ReplicationDestinationBucketArn, '']]
+  IsReplicationDestination: !Not [!Equals [!Ref ReplicationSourceRoleArn, '']]
 
 Resources:
   StaticBucket:
     Type: AWS::S3::Bucket
     Properties:
-      # Bucket names must be globally unique across AWS
-      BucketName: !Sub "${AWS::StackName}-${AWS::AccountId}-content-bucket"
+      # Stable + unique name
+      BucketName: !Sub "${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket"
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      ReplicationConfiguration: !If
+        - IsReplicationSource
+        - Role: !GetAtt S3ReplicationRole.Arn
+          Rules:
+            - Id: ReplicateAll
+              Status: Enabled
+              Filter: {}
+              DeleteMarkerReplication:
+                Status: Enabled
+              Destination:
+                Bucket: !Ref ReplicationDestinationBucketArn
+                StorageClass: STANDARD
+        - !Ref AWS::NoValue
 
   CloudFrontOAC:
     Type: AWS::CloudFront::OriginAccessControl
@@ -36,13 +70,11 @@ Resources:
         Enabled: true
         DefaultRootObject: index.html
         PriceClass: !Ref PriceClass
-
         Origins:
           - Id: S3Origin
             DomainName: !GetAtt StaticBucket.RegionalDomainName
             OriginAccessControlId: !Ref CloudFrontOAC
             S3OriginConfig: {}
-
         DefaultCacheBehavior:
           TargetOriginId: S3Origin
           ViewerProtocolPolicy: redirect-to-https
@@ -56,17 +88,72 @@ Resources:
     Properties:
       Bucket: !Ref StaticBucket
       PolicyDocument:
-        Version: "2012-10-17"
+        Version: '2012-10-17'
         Statement:
           - Sid: AllowCloudFrontOAC
             Effect: Allow
             Principal:
               Service: cloudfront.amazonaws.com
             Action: s3:GetObject
-            Resource: !Sub "${StaticBucket.Arn}/*"
+            Resource: !Sub "arn:aws:s3:::${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket/*"
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}"
+
+          - !If
+            - IsReplicationDestination
+            - Sid: AllowReplicationFromPrimary
+              Effect: Allow
+              Principal:
+                AWS: !Ref ReplicationSourceRoleArn
+              Action:
+                - s3:ReplicateObject
+                - s3:ReplicateDelete
+                - s3:ReplicateTags
+                - s3:ObjectOwnerOverrideToBucketOwner
+              Resource: !Sub "arn:aws:s3:::${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket/*"
+            - !Ref AWS::NoValue
+
+  S3ReplicationRole:
+    Type: AWS::IAM::Role
+    Condition: IsReplicationSource
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-s3-replication-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: S3ReplicationPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # IMPORTANT: Use string ARNs (no GetAtt on bucket) to avoid CFN circular dependency
+              - Effect: Allow
+                Action:
+                  - s3:GetReplicationConfiguration
+                  - s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket"
+
+              - Effect: Allow
+                Action:
+                  - s3:GetObjectVersion
+                  - s3:GetObjectVersionAcl
+                  - s3:GetObjectVersionTagging
+                  - s3:GetObjectRetention
+                  - s3:GetObjectLegalHold
+                Resource: !Sub "arn:aws:s3:::${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket/*"
+
+              - Effect: Allow
+                Action:
+                  - s3:ReplicateObject
+                  - s3:ReplicateDelete
+                  - s3:ReplicateTags
+                  - s3:ObjectOwnerOverrideToBucketOwner
+                Resource: !Sub "${ReplicationDestinationBucketArn}/*"
 
 Outputs:
   StackName:
@@ -74,6 +161,9 @@ Outputs:
 
   BucketName:
     Value: !Ref StaticBucket
+
+  BucketArn:
+    Value: !Sub "arn:aws:s3:::${ProjectName}-${Environment}-${AWS::AccountId}-${AWS::Region}-content-bucket"
 
   BucketRegionalDomainName:
     Value: !GetAtt StaticBucket.RegionalDomainName
@@ -83,3 +173,6 @@ Outputs:
 
   CloudFrontDistributionId:
     Value: !Ref CloudFrontDistribution
+
+  ReplicationRoleArn:
+    Value: !If [IsReplicationSource, !GetAtt S3ReplicationRole.Arn, ""]

@@ -1,5 +1,10 @@
 version: 0.2
 
+env:
+  variables:
+    PRIMARY_REGION: "us-east-1"
+    MASTER_STACK_NAME_PRIMARY: "visitor-app-dev-primary"
+
 phases:
   install:
     runtime-versions:
@@ -10,11 +15,11 @@ phases:
 
   build:
     commands:
-      echo "Reading outputs from master stack..."
+      set -euo pipefail
 
-      # MASTER_STACK_NAME is a CodeBuild env var you set
-      STACK_JSON=$(aws cloudformation describe-stacks --stack-name "${MASTER_STACK_NAME}")
-      
+      echo "Reading outputs from master stack (PRIMARY)..."
+      STACK_JSON=$(aws cloudformation describe-stacks --region "${PRIMARY_REGION}" --stack-name "${MASTER_STACK_NAME_PRIMARY}")
+
       API_URL=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="RegisterEndpoint") | .OutputValue')
       SITE_BUCKET=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketName") | .OutputValue')
       CF_DIST_ID=$(echo "$STACK_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="CloudFrontDistributionId") | .OutputValue')
@@ -23,7 +28,6 @@ phases:
       echo "SITE_BUCKET = $SITE_BUCKET"
       echo "CF_DIST_ID = $CF_DIST_ID"
 
-      # Ensure the API URL ends with /register (and no double //register)
       API_URL=$(echo "$API_URL" | sed 's#/*$##')
       if [[ "$API_URL" != *"/register" ]]; then
         API_URL="${API_URL}/register"
@@ -32,7 +36,6 @@ phases:
       echo "Final API_URL = $API_URL"
 
       echo "Replacing placeholder in app.js..."
-      # Replaces exactly: const API_URL = "__API_URL__";
       sed -i "s#const API_URL = \"__API_URL__\";#const API_URL = \"${API_URL}\";#g" app/app.js
 
       echo "Uploading site to S3..."

@@ -5,9 +5,11 @@ Parameters:
   ProjectName:
     Type: String
     Default: visitor-app
+
   Environment:
     Type: String
     Default: dev
+
   LambdaStackName:
     Type: String
     Default: visitor-insert-lambda
