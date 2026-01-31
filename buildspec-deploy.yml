@@ -24,6 +24,8 @@ phases:
     commands:
       - |
         set -euo pipefail
+        set -x
+
         echo "PWD=$(pwd)"
         ls -la
 
@@ -46,13 +48,19 @@ phases:
             ReplicationDestinationBucketArn="" \
             ReplicationSourceRoleArn=""
 
+        echo "Waiting for SECONDARY stack..."
+        aws cloudformation wait stack-create-complete --region "${SECONDARY_REGION}" --stack-name "${SECONDARY_STACK_NAME}" \
+          || aws cloudformation wait stack-update-complete --region "${SECONDARY_REGION}" --stack-name "${SECONDARY_STACK_NAME}"
+
         echo "Read SECONDARY bucket ARN..."
         SEC_JSON=$(aws cloudformation describe-stacks --region "${SECONDARY_REGION}" --stack-name "${SECONDARY_STACK_NAME}")
-        SECONDARY_BUCKET_ARN=$(echo "$SEC_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketArn") | .OutputValue')
+        echo "SECONDARY STACK OUTPUTS:"
+        echo "$SEC_JSON" | jq -r '.Stacks[0].Outputs'
+
+        SECONDARY_BUCKET_ARN=$(echo "$SEC_JSON" | jq -r '.Stacks[0].Outputs[]? | select(.OutputKey=="SiteBucketArn") | .OutputValue')
 
         if [ -z "${SECONDARY_BUCKET_ARN}" ] || [ "${SECONDARY_BUCKET_ARN}" = "null" ]; then
           echo "ERROR: Could not read SiteBucketArn from SECONDARY stack outputs"
-          echo "$SEC_JSON" | jq '.Stacks[0].Outputs'
           exit 1
         fi
 
@@ -74,20 +82,30 @@ phases:
             ReplicationDestinationBucketArn="${SECONDARY_BUCKET_ARN}" \
             ReplicationSourceRoleArn=""
 
+        echo "Waiting for PRIMARY stack..."
+        aws cloudformation wait stack-create-complete --region "${PRIMARY_REGION}" --stack-name "${PRIMARY_STACK_NAME}" \
+          || aws cloudformation wait stack-update-complete --region "${PRIMARY_REGION}" --stack-name "${PRIMARY_STACK_NAME}"
+
         echo "Read PRIMARY replication role ARN + PRIMARY DB ARN..."
         PRI_JSON=$(aws cloudformation describe-stacks --region "${PRIMARY_REGION}" --stack-name "${PRIMARY_STACK_NAME}")
-        PRIMARY_REPL_ROLE_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="ReplicationRoleArn") | .OutputValue')
-        PRIMARY_DB_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="PrimaryDbArnOut") | .OutputValue')
+        echo "PRIMARY STACK OUTPUTS:"
+        echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs'
+
+        PRIMARY_REPL_ROLE_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[]? | select(.OutputKey=="ReplicationRoleArn") | .OutputValue')
+
+        PRIMARY_DB_ARN=$(echo "$PRI_JSON" | jq -r '
+          .Stacks[0].Outputs
+          | map(select(.OutputValue | test("^arn:aws:rds:")))
+          | .[0].OutputValue // empty
+        ')
 
         if [ -z "${PRIMARY_REPL_ROLE_ARN}" ] || [ "${PRIMARY_REPL_ROLE_ARN}" = "null" ]; then
           echo "ERROR: Could not read ReplicationRoleArn from PRIMARY stack outputs"
-          echo "$PRI_JSON" | jq '.Stacks[0].Outputs'
           exit 1
         fi
 
         if [ -z "${PRIMARY_DB_ARN}" ] || [ "${PRIMARY_DB_ARN}" = "null" ]; then
-          echo "ERROR: Could not read PrimaryDbArnOut from PRIMARY stack outputs"
-          echo "$PRI_JSON" | jq '.Stacks[0].Outputs'
+          echo "ERROR: Could not find PRIMARY DB ARN in PRIMARY stack outputs"
           exit 1
         fi
 
