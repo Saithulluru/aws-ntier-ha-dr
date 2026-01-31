@@ -94,7 +94,7 @@ Resources:
                 Action:
                   - s3:GetReplicationConfiguration
                   - s3:ListBucket
-                Resource: !GetAtt SiteBucket.Arn
+                Resource: !Sub "arn:aws:s3:::${SiteBucket}"
 
               # Read object versions from source bucket
               - Effect: Allow
@@ -103,7 +103,7 @@ Resources:
                   - s3:GetObjectVersionAcl
                   - s3:GetObjectVersionForReplication
                   - s3:GetObjectVersionTagging
-                Resource: !Sub "${SiteBucket.Arn}/*"
+                Resource: !Sub "arn:aws:s3:::${SiteBucket}/*"
 
               # Replicate into destination bucket
               - Effect: Allow
