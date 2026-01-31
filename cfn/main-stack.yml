@@ -1,58 +1,59 @@
-AWSTemplateFormatVersion: "2010-09-09"
-Description: Master Stack - VPC + RDS/Secrets + Visitor Lambda + HTTP API + S3/CloudFront
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Master Stack - VPC + RDS/Secrets (Primary) + optional Replica (Secondary) + Lambda + HTTP API + S3/CloudFront + S3 Replication
 
 Parameters:
-  Environment:
-    Type: String
-    Default: dev
-
   ProjectName:
     Type: String
     Default: visitor-app
 
-  # primary = us-east-1, secondary = eu-west-2 (standby)
+  Environment:
+    Type: String
+    Default: dev
+
   DRMode:
     Type: String
     Default: primary
-    AllowedValues:
-      - primary
-      - secondary
+    AllowedValues: [primary, secondary]
 
-  # Required only when DRMode=secondary (ARN of the primary DB instance)
+  # Only used in SECONDARY update (after primary is created)
   PrimaryDbArn:
     Type: String
     Default: ""
 
-  # Region where Secrets Manager should create a replica (only used in primary)
   ReplicaRegion:
     Type: String
     Default: eu-west-2
 
-  # S3 cross-region replication wiring (provided by pipeline / CLI)
-  # In PRIMARY: set ReplicationDestinationBucketArn to the SECONDARY bucket ARN
-  # In SECONDARY: set ReplicationSourceRoleArn to the PRIMARY replication role ARN
+  # Passed when deploying PRIMARY (destination is SECONDARY bucket ARN)
   ReplicationDestinationBucketArn:
     Type: String
     Default: ""
 
+  # Passed when updating SECONDARY (source is PRIMARY replication role ARN)
   ReplicationSourceRoleArn:
     Type: String
     Default: ""
 
 Conditions:
   IsPrimary: !Equals [!Ref DRMode, primary]
+  HasPrimaryDbArn: !Not [!Equals [!Ref PrimaryDbArn, ""]]
+  CreateReplica: !And
+    - !Equals [!Ref DRMode, secondary]
+    - !Condition HasPrimaryDbArn
+
+  HasDbEndpoint: !Or [!Condition IsPrimary, !Condition CreateReplica]
 
 Resources:
   VPC:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: vpc-stack.yml
+      TemplateURL: cfn/vpc.yml
 
   Database:
     Type: AWS::CloudFormation::Stack
     DependsOn: VPC
     Properties:
-      TemplateURL: rds+SCM.yml
+      TemplateURL: cfn/rds-SCm.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
@@ -61,41 +62,44 @@ Resources:
         SecretName: !Sub "${ProjectName}-${Environment}-mysql-credentials"
         ReplicaRegion: !Ref ReplicaRegion
 
+  # Only create Lambda when DB endpoint will exist (Primary OR Secondary after replica is created)
   LambdaBackend:
     Type: AWS::CloudFormation::Stack
+    Condition: HasDbEndpoint
     DependsOn: Database
     Properties:
-      TemplateURL: visitor-insert-lambda.yml
+      TemplateURL: cfn/visitor-insert-lambda.yml
       Parameters:
+        LambdaFunctionName: !Sub "${ProjectName}-${Environment}-visitor-lambda"
         RDSStackName: !GetAtt Database.Outputs.StackName
-        DBSecretName: !GetAtt Database.Outputs.DBSecretName
+        DBSecretName: !Sub "${ProjectName}-${Environment}-mysql-credentials"
 
+  # Only create API when Lambda exists
   ApiGateway:
     Type: AWS::CloudFormation::Stack
+    Condition: HasDbEndpoint
     DependsOn: LambdaBackend
     Properties:
-      TemplateURL: HTTP+API-v2-stack.yml
+      TemplateURL: cfn/HTTP+API-v2-stack.yaml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
-        LambdaStackName: !GetAtt LambdaBackend.Outputs.StackName
+        VisitorLambdaArn: !GetAtt LambdaBackend.Outputs.VisitorLambdaArn
 
   StaticSite:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: s3+OAC+CF-stack.yml
+      TemplateURL: cfn/s3-oac-cf-repl.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
+        DRMode: !Ref DRMode
         ReplicationDestinationBucketArn: !Ref ReplicationDestinationBucketArn
         ReplicationSourceRoleArn: !Ref ReplicationSourceRoleArn
 
 Outputs:
-  ApiBaseUrl:
-    Value: !GetAtt ApiGateway.Outputs.ApiBaseUrl
-
-  RegisterEndpoint:
-    Value: !GetAtt ApiGateway.Outputs.RegisterEndpoint
+  StackName:
+    Value: !Ref AWS::StackName
 
   SiteBucketName:
     Value: !GetAtt StaticSite.Outputs.BucketName
@@ -104,13 +108,21 @@ Outputs:
     Value: !GetAtt StaticSite.Outputs.BucketArn
 
   CloudFrontDomainName:
+    Condition: IsPrimary
     Value: !GetAtt StaticSite.Outputs.CloudFrontDomainName
 
   CloudFrontDistributionId:
+    Condition: IsPrimary
     Value: !GetAtt StaticSite.Outputs.CloudFrontDistributionId
 
   ReplicationRoleArn:
+    Condition: IsPrimary
     Value: !GetAtt StaticSite.Outputs.ReplicationRoleArn
 
+  RegisterEndpoint:
+    Condition: HasDbEndpoint
+    Value: !GetAtt ApiGateway.Outputs.RegisterEndpoint
+
   PrimaryDbArnOut:
-    Value: !If [IsPrimary, !GetAtt Database.Outputs.PrimaryDbArn, ""]
+    Condition: IsPrimary
+    Value: !GetAtt Database.Outputs.PrimaryDbArn
