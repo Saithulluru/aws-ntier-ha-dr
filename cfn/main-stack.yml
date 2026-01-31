@@ -47,13 +47,13 @@ Resources:
   VPC:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: cfn/vpc.yml
+      TemplateURL: vpc.yml
 
   Database:
     Type: AWS::CloudFormation::Stack
     DependsOn: VPC
     Properties:
-      TemplateURL: cfn/rds-SCm.yml
+      TemplateURL: rds-SCm.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
@@ -68,7 +68,7 @@ Resources:
     Condition: HasDbEndpoint
     DependsOn: Database
     Properties:
-      TemplateURL: cfn/visitor-insert-lambda.yml
+      TemplateURL: visitor-insert-lambda.yml
       Parameters:
         LambdaFunctionName: !Sub "${ProjectName}-${Environment}-visitor-lambda"
         RDSStackName: !GetAtt Database.Outputs.StackName
@@ -80,7 +80,7 @@ Resources:
     Condition: HasDbEndpoint
     DependsOn: LambdaBackend
     Properties:
-      TemplateURL: cfn/HTTP+API-v2-stack.yaml
+      TemplateURL: HTTP+API-v2-stack.yaml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
@@ -89,7 +89,7 @@ Resources:
   StaticSite:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: cfn/s3-oac-cf-repl.yml
+      TemplateURL: s3-oac-cf-repl.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment

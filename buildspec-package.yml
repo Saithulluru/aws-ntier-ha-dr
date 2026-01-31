@@ -19,24 +19,44 @@ phases:
     commands:
       - |
         set -euo pipefail
+        set -x
         cd "$CODEBUILD_SRC_DIR"
 
         echo "PWD=$(pwd)"
         ls -la
+
+        echo "Show MASTER template TemplateURL lines (to confirm the repo has the latest changes):"
+        sed -n '1,220p' "${MASTER_TEMPLATE}" | nl -ba | sed -n '1,220p'
+        echo "---- TemplateURL grep ----"
+        grep -n "TemplateURL:" -n "${MASTER_TEMPLATE}" || true
+        echo "--------------------------"
+
+        echo "Verify nested templates exist (relative to cfn/):"
+        test -f cfn/vpc.yml
+        test -f cfn/rds-SCm.yml
+        test -f cfn/visitor-insert-lambda.yml
+        test -f "cfn/HTTP+API-v2-stack.yaml"
+        test -f cfn/s3-oac-cf-repl.yml
+
+        echo "Check bucket regions (must match the region you package with):"
+        aws s3api get-bucket-location --bucket "${TEMPLATE_BUCKET_PRIMARY}" --region "${PRIMARY_REGION}" || true
+        aws s3api get-bucket-location --bucket "${TEMPLATE_BUCKET_SECONDARY}" --region "${SECONDARY_REGION}" || true
 
         echo "Packaging for PRIMARY region..."
         aws cloudformation package \
           --region "${PRIMARY_REGION}" \
           --template-file "${MASTER_TEMPLATE}" \
           --s3-bucket "${TEMPLATE_BUCKET_PRIMARY}" \
-          --output-template-file packaged-primary.yaml
+          --output-template-file packaged-primary.yaml \
+          || { echo "ERROR: PRIMARY packaging failed"; exit 255; }
 
         echo "Packaging for SECONDARY region..."
         aws cloudformation package \
           --region "${SECONDARY_REGION}" \
           --template-file "${MASTER_TEMPLATE}" \
           --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
-          --output-template-file packaged-secondary.yaml
+          --output-template-file packaged-secondary.yaml \
+          || { echo "ERROR: SECONDARY packaging failed"; exit 255; }
 
         echo "Verify packaged outputs exist..."
         ls -la packaged-primary.yaml packaged-secondary.yaml
