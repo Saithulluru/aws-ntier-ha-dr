@@ -25,18 +25,15 @@ phases:
         echo "PWD=$(pwd)"
         ls -la
 
-        echo "Show MASTER template TemplateURL lines (to confirm the repo has the latest changes):"
-        sed -n '1,220p' "${MASTER_TEMPLATE}" | nl -ba | sed -n '1,220p'
-        echo "---- TemplateURL grep ----"
-        grep -n "TemplateURL:" -n "${MASTER_TEMPLATE}" || true
-        echo "--------------------------"
+        echo "Show MASTER template TemplateURL lines:"
+        grep -n "TemplateURL:" "${MASTER_TEMPLATE}" || true
 
-        echo "Verify nested templates exist (relative to cfn/):"
-        test -f cfn/vpc.yml
-        test -f cfn/rds-SCm.yml
+        echo "Verify nested templates exist (relative to repo root):"
+        test -f cfn/vpc-stack.yml
+        test -f cfn/rds+SCM.yml
         test -f cfn/visitor-insert-lambda.yml
-        test -f "cfn/HTTP+API-v2-stack.yaml"
-        test -f cfn/s3-oac-cf-repl.yml
+        test -f "cfn/HTTP+API-v2-stack.yml"
+        test -f cfn/s3+OAC+CF-stack.yml
 
         echo "Check bucket regions (must match the region you package with):"
         aws s3api get-bucket-location --bucket "${TEMPLATE_BUCKET_PRIMARY}" --region "${PRIMARY_REGION}" || true
@@ -47,16 +44,14 @@ phases:
           --region "${PRIMARY_REGION}" \
           --template-file "${MASTER_TEMPLATE}" \
           --s3-bucket "${TEMPLATE_BUCKET_PRIMARY}" \
-          --output-template-file packaged-primary.yaml \
-          || { echo "ERROR: PRIMARY packaging failed"; exit 255; }
+          --output-template-file packaged-primary.yaml
 
         echo "Packaging for SECONDARY region..."
         aws cloudformation package \
           --region "${SECONDARY_REGION}" \
           --template-file "${MASTER_TEMPLATE}" \
           --s3-bucket "${TEMPLATE_BUCKET_SECONDARY}" \
-          --output-template-file packaged-secondary.yaml \
-          || { echo "ERROR: SECONDARY packaging failed"; exit 255; }
+          --output-template-file packaged-secondary.yaml
 
         echo "Verify packaged outputs exist..."
         ls -la packaged-primary.yaml packaged-secondary.yaml
