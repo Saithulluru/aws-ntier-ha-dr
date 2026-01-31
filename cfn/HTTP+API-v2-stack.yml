@@ -10,9 +10,9 @@ Parameters:
     Type: String
     Default: dev
 
-  LambdaStackName:
+  VisitorLambdaArn:
     Type: String
-    Default: visitor-insert-lambda
+    Description: Lambda ARN passed from the Lambda nested stack
 
 Resources:
   ApiAccessLogGroup:
@@ -36,9 +36,10 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       IntegrationType: AWS_PROXY
-      IntegrationUri:
-        Fn::ImportValue: !Sub "${LambdaStackName}-VisitorLambdaArn"
       PayloadFormatVersion: '2.0'
+      IntegrationUri: !Sub
+        - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FnArn}/invocations"
+        - FnArn: !Ref VisitorLambdaArn
 
   PostRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -67,8 +68,7 @@ Resources:
   InvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName:
-        Fn::ImportValue: !Sub "${LambdaStackName}-VisitorLambdaArn"
+      FunctionName: !Ref VisitorLambdaArn
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"

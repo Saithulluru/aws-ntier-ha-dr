@@ -27,7 +27,6 @@ phases:
         echo "PWD=$(pwd)"
         ls -la
 
-        # These MUST exist in the input artifact
         test -f packaged-primary.yaml
         test -f packaged-secondary.yaml
 
@@ -50,6 +49,13 @@ phases:
         echo "Read SECONDARY bucket ARN..."
         SEC_JSON=$(aws cloudformation describe-stacks --region "${SECONDARY_REGION}" --stack-name "${SECONDARY_STACK_NAME}")
         SECONDARY_BUCKET_ARN=$(echo "$SEC_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="SiteBucketArn") | .OutputValue')
+
+        if [ -z "${SECONDARY_BUCKET_ARN}" ] || [ "${SECONDARY_BUCKET_ARN}" = "null" ]; then
+          echo "ERROR: Could not read SiteBucketArn from SECONDARY stack outputs"
+          echo "$SEC_JSON" | jq '.Stacks[0].Outputs'
+          exit 1
+        fi
+
         echo "SECONDARY_BUCKET_ARN=$SECONDARY_BUCKET_ARN"
 
         echo "2) Deploy PRIMARY with replication destination bucket ARN..."
@@ -73,10 +79,22 @@ phases:
         PRIMARY_REPL_ROLE_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="ReplicationRoleArn") | .OutputValue')
         PRIMARY_DB_ARN=$(echo "$PRI_JSON" | jq -r '.Stacks[0].Outputs[] | select(.OutputKey=="PrimaryDbArnOut") | .OutputValue')
 
+        if [ -z "${PRIMARY_REPL_ROLE_ARN}" ] || [ "${PRIMARY_REPL_ROLE_ARN}" = "null" ]; then
+          echo "ERROR: Could not read ReplicationRoleArn from PRIMARY stack outputs"
+          echo "$PRI_JSON" | jq '.Stacks[0].Outputs'
+          exit 1
+        fi
+
+        if [ -z "${PRIMARY_DB_ARN}" ] || [ "${PRIMARY_DB_ARN}" = "null" ]; then
+          echo "ERROR: Could not read PrimaryDbArnOut from PRIMARY stack outputs"
+          echo "$PRI_JSON" | jq '.Stacks[0].Outputs'
+          exit 1
+        fi
+
         echo "PRIMARY_REPL_ROLE_ARN=$PRIMARY_REPL_ROLE_ARN"
         echo "PRIMARY_DB_ARN=$PRIMARY_DB_ARN"
 
-        echo "3+4) Update SECONDARY with replication role + DB ARN..."
+        echo "3) Update SECONDARY with replication role + DB ARN..."
         aws cloudformation deploy \
           --region "${SECONDARY_REGION}" \
           --template-file packaged-secondary.yaml \

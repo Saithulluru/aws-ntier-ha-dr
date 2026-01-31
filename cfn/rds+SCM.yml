@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: MySQL RDS (private) + Secrets Manager (with optional cross-region replica) + schema init Lambda
+Description: MySQL RDS (private) + Secrets Manager (primary only) + optional cross-region read replica (secondary)
 
 Parameters:
   DBName:
@@ -40,7 +40,7 @@ Parameters:
     Type: String
     Default: ""
 
-  # Stable secret name across regions (replicated from primary)
+  # Stable secret name across regions (replicated from primary via Secrets Manager)
   SecretName:
     Type: String
     Default: visitor-app-dev-mysql-credentials
@@ -53,9 +53,14 @@ Parameters:
 Conditions:
   IsPrimary: !Equals [!Ref DRMode, primary]
   HasPrimaryDbArn: !Not [!Equals [!Ref PrimaryDbArn, ""]]
+
+  # Create a cross-region read replica only in SECONDARY and only if PrimaryDbArn is provided
   CreateReplica: !And
     - !Equals [!Ref DRMode, secondary]
     - !Condition HasPrimaryDbArn
+
+  # We only export endpoint/port when a DB (primary or replica) exists
+  HasDbEndpoint: !Or [!Condition IsPrimary, !Condition CreateReplica]
 
 Resources:
   DBSubnetGroup:
@@ -69,7 +74,7 @@ Resources:
   LambdaSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Security group for DB init Lambda and app Lambdas
+      GroupDescription: Security group for app Lambdas
       VpcId: !ImportValue VpcId
 
   RDSSecurityGroup:
@@ -83,6 +88,7 @@ Resources:
           ToPort: 3306
           SourceSecurityGroupId: !Ref LambdaSecurityGroup
 
+  # PRIMARY creates the secret and replicates it to ReplicaRegion
   DBSecret:
     Type: AWS::SecretsManager::Secret
     Condition: IsPrimary
@@ -93,13 +99,14 @@ Resources:
         SecretStringTemplate: !Sub '{"username":"${DBUser}"}'
         GenerateStringKey: "password"
         PasswordLength: 24
-        ExcludeCharacters: '"@/\'
+        ExcludeCharacters: '"@/\\'
       ReplicaRegions:
         - Region: !Ref ReplicaRegion
       Tags:
         - Key: Name
           Value: !Sub "${ProjectName}-${Environment}-mysql-credentials"
 
+  # PRIMARY DB
   MySQLPrimary:
     Type: AWS::RDS::DBInstance
     Condition: IsPrimary
@@ -112,13 +119,21 @@ Resources:
       DBInstanceClass: !Ref DBInstanceClass
       AllocatedStorage: !Ref AllocatedStorage
       DBName: !Ref DBName
+
+      # Needed for replica eligibility
+      BackupRetentionPeriod: 7
+
       MasterUsername: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:username}}"
       MasterUserPassword: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:password}}"
+
       DBSubnetGroupName: !Ref DBSubnetGroup
-      VPCSecurityGroups: [!Ref RDSSecurityGroup]
+      VPCSecurityGroups:
+        - !Ref RDSSecurityGroup
+
       MultiAZ: true
       PubliclyAccessible: false
 
+  # SECONDARY cross-region read replica
   MySQLReadReplica:
     Type: AWS::RDS::DBInstance
     Condition: CreateReplica
@@ -126,199 +141,59 @@ Resources:
     UpdateReplacePolicy: Snapshot
     Properties:
       DBInstanceIdentifier: !Sub "${ProjectName}-${Environment}-mysql-replica-${AWS::Region}"
+
+      # Cross-region replica: Source is ARN and you must specify SourceRegion
       SourceDBInstanceIdentifier: !Ref PrimaryDbArn
-      Engine: mysql
-      EngineVersion: !Ref EngineVersion
+      SourceRegion: !Select [3, !Split [":", !Ref PrimaryDbArn]]
+
       DBInstanceClass: !Ref DBInstanceClass
       DBSubnetGroupName: !Ref DBSubnetGroup
-      VPCSecurityGroups: [!Ref RDSSecurityGroup]
+      VPCSecurityGroups:
+        - !Ref RDSSecurityGroup
+
       PubliclyAccessible: false
       MultiAZ: false
-
-  DBInitLambdaRole:
-    Type: AWS::IAM::Role
-    Condition: IsPrimary
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: lambda.amazonaws.com }
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
-      Policies:
-        - PolicyName: ReadDBSecret
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: [secretsmanager:GetSecretValue]
-                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*"
-
-  DBInitLambda:
-    Type: AWS::Lambda::Function
-    Condition: IsPrimary
-    Properties:
-      FunctionName: !Sub "${AWS::StackName}-db-schema-init"
-      Runtime: python3.12
-      Handler: index.handler
-      Role: !GetAtt DBInitLambdaRole.Arn
-      Timeout: 120
-      Environment:
-        Variables:
-          DB_SECRET_NAME: !Ref SecretName
-      Layers:
-        - !Sub "arn:aws:lambda:${AWS::Region}:770693421928:layer:Klayers-p312-mysql-connector-python:9"
-      VpcConfig:
-        SubnetIds:
-          - !ImportValue PrivateSubnet1Id
-          - !ImportValue PrivateSubnet2Id
-        SecurityGroupIds: [!Ref LambdaSecurityGroup]
-      Code:
-        ZipFile: |
-          import json, boto3, mysql.connector, urllib3, os
-          http = urllib3.PoolManager()
-          sm = boto3.client("secretsmanager")
-
-          def _cfn_respond(event, context, status, reason=""):
-              body = json.dumps({
-                  "Status": status,
-                  "Reason": reason or "Schema init",
-                  "PhysicalResourceId": context.log_stream_name,
-                  "StackId": event["StackId"],
-                  "RequestId": event["RequestId"],
-                  "LogicalResourceId": event["LogicalResourceId"],
-                  "Data": {}
-              })
-              http.request("PUT", event["ResponseURL"], body=body.encode("utf-8"))
-
-          def _signal_wait(url, status):
-              body = json.dumps({"Status": status, "Reason": "Schema Complete", "UniqueId": "DBInit", "Data": "Table Created"})
-              http.request("PUT", url, body=body.encode("utf-8"))
-
-          def handler(event, context):
-              if event.get("RequestType") == "Delete":
-                  return _cfn_respond(event, context, "SUCCESS")
-
-              try:
-                  props = event["ResourceProperties"]
-                  secret_name = os.environ["DB_SECRET_NAME"]
-                  secret = sm.get_secret_value(SecretId=secret_name)
-                  creds = json.loads(secret["SecretString"])
-                  user = creds["username"]
-                  password = creds["password"]
-
-                  conn = mysql.connector.connect(
-                      host=props["DBEndpoint"],
-                      user=user,
-                      password=password,
-                      database=props["DBName"],
-                      connect_timeout=10
-                  )
-                  cur = conn.cursor()
-                  cur.execute("""
-                      CREATE TABLE IF NOT EXISTS VISITOR_LOG (
-                        ID INT NOT NULL AUTO_INCREMENT,
-                        CHECK_IN_TIME TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        IP_ADDRESS VARCHAR(45),
-                        CITY_NAME VARCHAR(100),
-                        STATE VARCHAR(100),
-                        COUNTRY VARCHAR(100),
-                        PRIMARY KEY (ID)
-                      );
-                  """)
-                  conn.commit()
-                  cur.close()
-                  conn.close()
-
-                  _signal_wait(props["WaitHandleUrl"], "SUCCESS")
-                  _cfn_respond(event, context, "SUCCESS")
-              except Exception as e:
-                  print(e)
-                  _cfn_respond(event, context, "FAILED", str(e))
-
-  WaitHandle:
-    Type: AWS::CloudFormation::WaitConditionHandle
-    Condition: IsPrimary
-
-  InitWaitCondition:
-    Type: AWS::CloudFormation::WaitCondition
-    Condition: IsPrimary
-    Properties:
-      Handle: !Ref WaitHandle
-      Timeout: "1200"
-      Count: 1
-
-  CreateVisitorLogTable:
-    Type: Custom::DatabaseSetup
-    Condition: IsPrimary
-    Properties:
-      ServiceToken: !GetAtt DBInitLambda.Arn
-      DBEndpoint: !GetAtt MySQLPrimary.Endpoint.Address
-      DBName: !Ref DBName
-      WaitHandleUrl: !Ref WaitHandle
 
 Outputs:
   StackName:
     Value: !Ref AWS::StackName
-
-  # ---- ALWAYS SAFE exports (never empty) ----
-  DBName:
-    Value: !Ref DBName
-    Export:
-      Name: !Sub "${AWS::StackName}-DBName"
-
-  DBUser:
-    Value: !Ref DBUser
-    Export:
-      Name: !Sub "${AWS::StackName}-DBUser"
-
-  LambdaSecurityGroupId:
-    Value: !Ref LambdaSecurityGroup
-    Export:
-      Name: !Sub "${AWS::StackName}-LambdaSecurityGroupId"
 
   DBSecretName:
     Value: !Ref SecretName
     Export:
       Name: !Sub "${AWS::StackName}-DBSecretName"
 
-  # ---- PRIMARY-ONLY exports (avoid empty export in secondary) ----
-  DBSecretArn:
-    Condition: IsPrimary
-    Value: !Ref DBSecret
+  LambdaSecurityGroupId:
+    Value: !Ref LambdaSecurityGroup
     Export:
-      Name: !Sub "${AWS::StackName}-DBSecretArn"
+      Name: !Sub "${AWS::StackName}-LambdaSecurityGroupId"
+
+  # Export endpoint/port only when DB exists (primary or replica)
+  RDSEndpoint:
+    Condition: HasDbEndpoint
+    Value: !If
+      - IsPrimary
+      - !GetAtt MySQLPrimary.Endpoint.Address
+      - !GetAtt MySQLReadReplica.Endpoint.Address
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSEndpoint"
+
+  RDSPort:
+    Condition: HasDbEndpoint
+    Value: !If
+      - IsPrimary
+      - !GetAtt MySQLPrimary.Endpoint.Port
+      - !GetAtt MySQLReadReplica.Endpoint.Port
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSPort"
+
+  DBName:
+    Value: !Ref DBName
+    Export:
+      Name: !Sub "${AWS::StackName}-DBName"
 
   PrimaryDbArn:
     Condition: IsPrimary
     Value: !GetAtt MySQLPrimary.DBInstanceArn
     Export:
       Name: !Sub "${AWS::StackName}-PrimaryDbArn"
-
-  PrimaryRDSEndpoint:
-    Condition: IsPrimary
-    Value: !GetAtt MySQLPrimary.Endpoint.Address
-    Export:
-      Name: !Sub "${AWS::StackName}-RDSEndpoint"
-
-  PrimaryRDSPort:
-    Condition: IsPrimary
-    Value: !GetAtt MySQLPrimary.Endpoint.Port
-    Export:
-      Name: !Sub "${AWS::StackName}-RDSPort"
-
-  # ---- REPLICA-ONLY exports (only exist after you pass PrimaryDbArn and CreateReplica=true) ----
-  ReplicaRDSEndpoint:
-    Condition: CreateReplica
-    Value: !GetAtt MySQLReadReplica.Endpoint.Address
-    Export:
-      Name: !Sub "${AWS::StackName}-ReplicaRDSEndpoint"
-
-  ReplicaRDSPort:
-    Condition: CreateReplica
-    Value: !GetAtt MySQLReadReplica.Endpoint.Port
-    Export:
-      Name: !Sub "${AWS::StackName}-ReplicaRDSPort"

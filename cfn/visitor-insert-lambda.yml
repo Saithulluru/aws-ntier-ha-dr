@@ -8,7 +8,6 @@ Parameters:
 
   RDSStackName:
     Type: String
-    Default: lab-rds
 
   DBSecretName:
     Type: String
@@ -23,7 +22,8 @@ Resources:
         Version: "2012-10-17"
         Statement:
           - Effect: Allow
-            Principal: { Service: lambda.amazonaws.com }
+            Principal:
+              Service: lambda.amazonaws.com
             Action: "sts:AssumeRole"
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
@@ -52,6 +52,8 @@ Resources:
         Variables:
           DB_HOST:
             Fn::ImportValue: !Sub "${RDSStackName}-RDSEndpoint"
+          DB_PORT:
+            Fn::ImportValue: !Sub "${RDSStackName}-RDSPort"
           DB_NAME:
             Fn::ImportValue: !Sub "${RDSStackName}-DBName"
           DB_SECRET_NAME: !Ref DBSecretName
@@ -121,6 +123,7 @@ Resources:
                   return _resp(200, {"ok": True})
 
               db_host = os.environ["DB_HOST"]
+              db_port = int(os.environ.get("DB_PORT", "3306"))
               db_name = os.environ["DB_NAME"]
 
               conn = None
@@ -130,6 +133,7 @@ Resources:
 
                   conn = mysql.connector.connect(
                       host=db_host,
+                      port=db_port,
                       user=db_user,
                       password=db_pass,
                       database=db_name,
@@ -167,11 +171,17 @@ Resources:
                   if not target_id:
                       return _resp(400, {"message": "Missing query param: id"})
 
-                  cur.execute(
-                      """SELECT ID as id, IP_ADDRESS as ip, CITY_NAME as city, STATE as region, COUNTRY as country
-                         FROM VISITOR_LOG WHERE ID = %s""",
-                      (target_id,)
-                  )
+                  query = """
+                  SELECT
+                    ID as id,
+                    IP_ADDRESS as ip,
+                    CITY_NAME as city,
+                    STATE as region,
+                    COUNTRY as country
+                  FROM VISITOR_LOG
+                  WHERE ID = %s
+                  """
+                  cur.execute(query, (target_id,))
                   row = cur.fetchone()
                   if not row:
                       return _resp(404, {"message": "ID not found"})
