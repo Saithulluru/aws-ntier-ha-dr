@@ -71,7 +71,7 @@ Resources:
                 StorageClass: STANDARD
         - !Ref "AWS::NoValue"
 
-  # Replication role only in PRIMARY
+  # Replication role only in PRIMARY (NO inline policy to avoid circular dependency)
   ReplicationRole:
     Type: AWS::IAM::Role
     Condition: IsPrimary
@@ -84,38 +84,45 @@ Resources:
             Principal:
               Service: s3.amazonaws.com
             Action: sts:AssumeRole
-      Policies:
-        - PolicyName: S3ReplicationPolicy
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              # Read replication config + list on source bucket
-              - Effect: Allow
-                Action:
-                  - s3:GetReplicationConfiguration
-                  - s3:ListBucket
-                Resource: !Sub "arn:aws:s3:::${SiteBucket}"
 
-              # Read object versions from source bucket
-              - Effect: Allow
-                Action:
-                  - s3:GetObjectVersion
-                  - s3:GetObjectVersionAcl
-                  - s3:GetObjectVersionForReplication
-                  - s3:GetObjectVersionTagging
-                Resource: !Sub "arn:aws:s3:::${SiteBucket}/*"
+  # Attach replication permissions as a separate resource (breaks circular dependency)
+  ReplicationRolePolicy:
+    Type: AWS::IAM::Policy
+    Condition: IsPrimary
+    Properties:
+      PolicyName: S3ReplicationPolicy
+      Roles:
+        - !Ref ReplicationRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Read replication config + list on source bucket
+          - Effect: Allow
+            Action:
+              - s3:GetReplicationConfiguration
+              - s3:ListBucket
+            Resource: !GetAtt SiteBucket.Arn
 
-              # Replicate into destination bucket
-              - Effect: Allow
-                Action:
-                  - s3:ReplicateObject
-                  - s3:ReplicateDelete
-                  - s3:ReplicateTags
-                  - s3:ObjectOwnerOverrideToBucketOwner
-                Resource: !If
-                  - HasReplicationDest
-                  - !Sub "${ReplicationDestinationBucketArn}/*"
-                  - !Sub "arn:aws:s3:::DO-NOT-USE/*"
+          # Read object versions from source bucket
+          - Effect: Allow
+            Action:
+              - s3:GetObjectVersion
+              - s3:GetObjectVersionAcl
+              - s3:GetObjectVersionForReplication
+              - s3:GetObjectVersionTagging
+            Resource: !Sub "${SiteBucket.Arn}/*"
+
+          # Replicate into destination bucket
+          - Effect: Allow
+            Action:
+              - s3:ReplicateObject
+              - s3:ReplicateDelete
+              - s3:ReplicateTags
+              - s3:ObjectOwnerOverrideToBucketOwner
+            Resource: !If
+              - HasReplicationDest
+              - !Sub "${ReplicationDestinationBucketArn}/*"
+              - !Sub "arn:aws:s3:::DO-NOT-USE/*"
 
   # SECONDARY update step: allow PRIMARY replication role to write into the SECONDARY bucket
   AllowReplicationFromPrimaryRole:
