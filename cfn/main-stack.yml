@@ -15,7 +15,6 @@ Parameters:
     Default: primary
     AllowedValues: [primary, secondary]
 
-  # Only used in SECONDARY update (after primary is created)
   PrimaryDbArn:
     Type: String
     Default: ""
@@ -24,12 +23,10 @@ Parameters:
     Type: String
     Default: eu-west-2
 
-  # Passed when deploying PRIMARY (destination is SECONDARY bucket ARN)
   ReplicationDestinationBucketArn:
     Type: String
     Default: ""
 
-  # Passed when updating SECONDARY (source is PRIMARY replication role ARN)
   ReplicationSourceRoleArn:
     Type: String
     Default: ""
@@ -47,13 +44,13 @@ Resources:
   VPC:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: vpc.yml
+      TemplateURL: vpc-stack.yml
 
   Database:
     Type: AWS::CloudFormation::Stack
     DependsOn: VPC
     Properties:
-      TemplateURL: rds-SCm.yml
+      TemplateURL: rds+SCM.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
@@ -62,7 +59,6 @@ Resources:
         SecretName: !Sub "${ProjectName}-${Environment}-mysql-credentials"
         ReplicaRegion: !Ref ReplicaRegion
 
-  # Only create Lambda when DB endpoint will exist (Primary OR Secondary after replica is created)
   LambdaBackend:
     Type: AWS::CloudFormation::Stack
     Condition: HasDbEndpoint
@@ -74,13 +70,12 @@ Resources:
         RDSStackName: !GetAtt Database.Outputs.StackName
         DBSecretName: !Sub "${ProjectName}-${Environment}-mysql-credentials"
 
-  # Only create API when Lambda exists
   ApiGateway:
     Type: AWS::CloudFormation::Stack
     Condition: HasDbEndpoint
     DependsOn: LambdaBackend
     Properties:
-      TemplateURL: HTTP+API-v2-stack.yaml
+      TemplateURL: HTTP+API-v2-stack.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
@@ -89,7 +84,7 @@ Resources:
   StaticSite:
     Type: AWS::CloudFormation::Stack
     Properties:
-      TemplateURL: s3-oac-cf-repl.yml
+      TemplateURL: s3+OAC+CF-stack.yml
       Parameters:
         ProjectName: !Ref ProjectName
         Environment: !Ref Environment
