@@ -264,22 +264,7 @@ Outputs:
   StackName:
     Value: !Ref AWS::StackName
 
-  RDSEndpoint:
-    Value: !If
-      - IsPrimary
-      - !GetAtt MySQLPrimary.Endpoint.Address
-      - !If [CreateReplica, !GetAtt MySQLReadReplica.Endpoint.Address, ""]
-    Export:
-      Name: !Sub "${AWS::StackName}-RDSEndpoint"
-
-  RDSPort:
-    Value: !If
-      - IsPrimary
-      - !GetAtt MySQLPrimary.Endpoint.Port
-      - !If [CreateReplica, !GetAtt MySQLReadReplica.Endpoint.Port, ""]
-    Export:
-      Name: !Sub "${AWS::StackName}-RDSPort"
-
+  # ---- ALWAYS SAFE exports (never empty) ----
   DBName:
     Value: !Ref DBName
     Export:
@@ -300,12 +285,40 @@ Outputs:
     Export:
       Name: !Sub "${AWS::StackName}-DBSecretName"
 
+  # ---- PRIMARY-ONLY exports (avoid empty export in secondary) ----
   DBSecretArn:
-    Value: !If [IsPrimary, !Ref DBSecret, ""]
+    Condition: IsPrimary
+    Value: !Ref DBSecret
     Export:
       Name: !Sub "${AWS::StackName}-DBSecretArn"
 
   PrimaryDbArn:
-    Value: !If [IsPrimary, !GetAtt MySQLPrimary.DBInstanceArn, ""]
+    Condition: IsPrimary
+    Value: !GetAtt MySQLPrimary.DBInstanceArn
     Export:
       Name: !Sub "${AWS::StackName}-PrimaryDbArn"
+
+  PrimaryRDSEndpoint:
+    Condition: IsPrimary
+    Value: !GetAtt MySQLPrimary.Endpoint.Address
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSEndpoint"
+
+  PrimaryRDSPort:
+    Condition: IsPrimary
+    Value: !GetAtt MySQLPrimary.Endpoint.Port
+    Export:
+      Name: !Sub "${AWS::StackName}-RDSPort"
+
+  # ---- REPLICA-ONLY exports (only exist after you pass PrimaryDbArn and CreateReplica=true) ----
+  ReplicaRDSEndpoint:
+    Condition: CreateReplica
+    Value: !GetAtt MySQLReadReplica.Endpoint.Address
+    Export:
+      Name: !Sub "${AWS::StackName}-ReplicaRDSEndpoint"
+
+  ReplicaRDSPort:
+    Condition: CreateReplica
+    Value: !GetAtt MySQLReadReplica.Endpoint.Port
+    Export:
+      Name: !Sub "${AWS::StackName}-ReplicaRDSPort"
