@@ -171,6 +171,7 @@ Result:
 ## Step Functions Definition (EU)
 
 ```json
+
 {
   "Comment": "Promote EU read replica to writer and update SSM writer endpoint",
   "StartAt": "PromoteReadReplica",
@@ -224,10 +225,10 @@ Result:
     "Success": { "Type": "Succeed" }
   }
 }
-...
-____
+```
 
-CI/CD Workflow (GitHub → CodePipeline)
+----
+## CI/CD Workflow (GitHub → CodePipeline)
 
 This project uses CI/CD so deployments are repeatable and safe.
 
@@ -241,13 +242,13 @@ Flow:
 
 ⸻
 
-Pipeline Stages (What each stage does)
+## Pipeline Stages (What each stage does)
 
-Stage 1 — Source (GitHub)
+### Stage 1 — Source (GitHub)
 	•	Pulls latest code from main branch
 	•	Triggers pipeline on merge/commit
 
-Stage 2 — Package (CodeBuild)
+### Stage 2 — Package (CodeBuild)
 
 File used: buildspec-package.yml
 
@@ -257,7 +258,7 @@ What it does:
 	•	packaged-secondary.yaml
 	•	Uploads templates to the respective S3 template buckets
 
-Stage 3 — Deploy (CodeBuild)
+### Stage 3 — Deploy (CodeBuild)
 
 File used: buildspec-deploy.yml
 
@@ -268,7 +269,7 @@ What it does (order matters):
 	4.	Read outputs (replication role ARN + DB ARN)
 	5.	Update Secondary so its bucket policy allows replication role access
 
-Stage 4 — Frontend Upload (optional)
+### Stage 4 — Frontend Upload (optional)
 
 File used: buildspec-frontend.yml
 
@@ -280,7 +281,10 @@ Note: I initially uploaded frontend manually through the console for learning, t
 
 ⸻
 
-Directory Structure
+## Directory Structure
+
+```json
+
 ├── cfn/
 │   ├── main-stack.yml
 │   ├── vpc.yml
@@ -295,47 +299,48 @@ Directory Structure
 ├── buildspec-package.yml
 ├── buildspec-deploy.yml
 └── buildspec-frontend.yml
+```
 ⸻
 
-Step-by-Step Build Guide
+## Step-by-Step Build Guide
 
-Step 1: Deploy baseline infra (VPC, RDS, Lambda, API)
+### Step 1: Deploy baseline infra (VPC, RDS, Lambda, API)
 	•	CloudFormation deploys in both regions
 	•	Lambda runs in private subnets and connects to DB via security groups
 
-Step 2: Enable RDS cross-region replica
+### Step 2: Enable RDS cross-region replica
 	•	Primary DB is created in us-east-1
 	•	Cross-region replica is created in eu-west-2
 
-Step 3: Enable Secrets Manager replication
+### Step 3: Enable Secrets Manager replication
 	•	DB secret created in primary
 	•	replicated to secondary so DR Lambda can authenticate
 
-Step 4: Configure SSM endpoint switch parameter
+### Step 4: Configure SSM endpoint switch parameter
 
 Create in both regions:
 	•	/db/writer-endpoint
 	•	US value = US writer endpoint
 	•	EU value = EU replica endpoint initially
 
-Step 5: Configure Route 53 Failover for API
+### Step 5: Configure Route 53 Failover for API
 
 Record: api.checksnap.info
 	•	Primary record → US API Gateway custom domain + /ready health check
 	•	Secondary record → EU API Gateway custom domain + /ready health check
 
-Step 6: Configure CloudWatch Alarm + SNS
+### Step 6: Configure CloudWatch Alarm + SNS
 	•	Alarm triggers when /ready fails
 	•	Alarm publishes to SNS topic
 
-Step 7: Create EU Lambda Trigger + Step Functions
+### Step 7: Create EU Lambda Trigger + Step Functions
 	•	SNS subscription triggers EU Lambda
 	•	EU Lambda starts Step Function execution
 	•	Step Function promotes DB + updates SSM endpoint
 
 ⸻
 
-Manual Console Steps (Learning Hands-on)
+## Manual Console Steps (Learning Hands-on)
 
 Even after CI/CD was working, I also did console steps on purpose to build confidence:
 
@@ -344,7 +349,7 @@ Upload Frontend to S3 (first time)
 	•	Confirm CloudFront is serving latest version
 
 
-Create DB Table
+## Create DB Table
 Table used by the visitor registration flow:
 
 CREATE TABLE IF NOT EXISTS VISITOR_LOG (
@@ -356,13 +361,13 @@ CREATE TABLE IF NOT EXISTS VISITOR_LOG (
   COUNTRY VARCHAR(100),
   PRIMARY KEY (ID)
 );
-Testing & Validation
+## Testing & Validation
 
-Test 1: Normal operation
+### Test 1: Normal operation
 	•	https://api.checksnap.info/ready → 200
 	•	https://api.checksnap.info/register → inserts a row into MySQL
 
-Test 2: Simulate Primary DB failure
+### Test 2: Simulate Primary DB failure
 
 Temporarily block DB port 3306 from Lambda security group (US).
 Confirm:
@@ -376,7 +381,7 @@ Confirm:
 
 ⸻
 
-Troubleshooting
+## Troubleshooting
 
 Common issues:
 	•	Lambda missing permissions:
@@ -392,16 +397,16 @@ Common issues:
 
 ⸻
 
-Security & Governance Notes (Org/SCP/SSO)
+## Security & Governance Notes (Org/SCP/SSO)
 
-AWS Organization + SCP Guardrails
+### AWS Organization + SCP Guardrails
 
 I set up an AWS Organization and used SCP guardrails to:
 	•	restrict dangerous actions at account level
 	•	keep environments isolated for billing and auditing
 	•	enforce security baselines (deny public S3, deny disabling logging, etc.)
 
-AWS SSO (IAM Identity Center)
+### AWS SSO (IAM Identity Center)
 	•	Created SSO users and groups
 	•	Built permission sets for dev account access
 	•	Used permission sets to limit/enable services cleanly
@@ -409,7 +414,7 @@ AWS SSO (IAM Identity Center)
 
 ⸻
 
-Cost Notes
+## Cost Notes
 
 Costs can come from:
 	•	RDS running 24/7 + cross-region replication
@@ -420,7 +425,7 @@ Costs can come from:
 
 ⸻
 
-Cleanup
+## Cleanup
 
 Delete in order:
 	•	CloudFront distribution
@@ -436,7 +441,7 @@ Delete in order:
 
 ⸻
 
-Conclusion
+## Conclusion
 
 This project demonstrates a realistic DR architecture using AWS managed services:
 	•	DNS failover with Route 53
