@@ -47,8 +47,6 @@ Route 53 decides whether it resolves to:
 
 ---
 
-## Friendly Introduction (10–20 seconds)
-
 **Goal:**  
 We built this project so users can still access the website and submit requests **even if a region goes down**.
 
