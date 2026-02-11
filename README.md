@@ -42,9 +42,8 @@ Route 53 decides whether it resolves to:
 
 ## Diagram
 
-> Add your diagram image to the repo (example: `/docs/architecture.png`) and reference it here:
 
-![Architecture](docs/architecture.png)
+![Architecture](docs/architecture.JPEG)
 
 ---
 
