@@ -43,7 +43,7 @@ Route 53 decides whether it resolves to:
 ## Diagram
 
 
-![Architecture](docs/architecture.JPEG)
+![Architecture](docs/architecture.jpeg)
 
 ---
 
