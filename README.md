@@ -283,8 +283,7 @@ Note: I initially uploaded frontend manually through the console for learning, t
 
 ## Directory Structure
 
-```json
-
+```
 ├── cfn/
 │   ├── main-stack.yml
 │   ├── vpc.yml
