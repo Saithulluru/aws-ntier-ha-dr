@@ -224,3 +224,224 @@ Result:
     "Success": { "Type": "Succeed" }
   }
 }
+...
+____
+
+CI/CD Workflow (GitHub → CodePipeline)
+
+This project uses CI/CD so deployments are repeatable and safe.
+
+Flow:
+	1.	Code is pushed to GitHub (feature branch)
+	2.	Pull Request is created
+	3.	PR is reviewed and merged into main
+	4.	CodePipeline triggers automatically
+	5.	CodeBuild runs packaging + deployment buildspecs
+	6.	CloudFormation creates/updates stacks in both regions
+
+⸻
+
+Pipeline Stages (What each stage does)
+
+Stage 1 — Source (GitHub)
+	•	Pulls latest code from main branch
+	•	Triggers pipeline on merge/commit
+
+Stage 2 — Package (CodeBuild)
+
+File used: buildspec-package.yml
+
+What it does:
+	•	Packages nested templates for both regions:
+	•	packaged-primary.yaml
+	•	packaged-secondary.yaml
+	•	Uploads templates to the respective S3 template buckets
+
+Stage 3 — Deploy (CodeBuild)
+
+File used: buildspec-deploy.yml
+
+What it does (order matters):
+	1.	Deploy Secondary first (standby)
+	2.	Read outputs (secondary bucket ARN)
+	3.	Deploy Primary with replication destination info
+	4.	Read outputs (replication role ARN + DB ARN)
+	5.	Update Secondary so its bucket policy allows replication role access
+
+Stage 4 — Frontend Upload (optional)
+
+File used: buildspec-frontend.yml
+
+What it does:
+	•	Uploads index.html, app.js, style.css to S3
+	•	Ensures frontend is always deployed after infra changes
+
+Note: I initially uploaded frontend manually through the console for learning, then automated it after.
+
+⸻
+
+Directory Structure
+├── cfn/
+│   ├── main-stack.yml
+│   ├── vpc.yml
+│   ├── rds-SCm.yml
+│   ├── visitor-insert-lambda.yml
+│   ├── HTTP+API-v2-stack.yaml
+│   └── s3+OAC+CF-stack.yml
+├── app/
+│   ├── index.html
+│   ├── app.js
+│   └── style.css
+├── buildspec-package.yml
+├── buildspec-deploy.yml
+└── buildspec-frontend.yml
+⸻
+
+Step-by-Step Build Guide
+
+Step 1: Deploy baseline infra (VPC, RDS, Lambda, API)
+	•	CloudFormation deploys in both regions
+	•	Lambda runs in private subnets and connects to DB via security groups
+
+Step 2: Enable RDS cross-region replica
+	•	Primary DB is created in us-east-1
+	•	Cross-region replica is created in eu-west-2
+
+Step 3: Enable Secrets Manager replication
+	•	DB secret created in primary
+	•	replicated to secondary so DR Lambda can authenticate
+
+Step 4: Configure SSM endpoint switch parameter
+
+Create in both regions:
+	•	/db/writer-endpoint
+	•	US value = US writer endpoint
+	•	EU value = EU replica endpoint initially
+
+Step 5: Configure Route 53 Failover for API
+
+Record: api.checksnap.info
+	•	Primary record → US API Gateway custom domain + /ready health check
+	•	Secondary record → EU API Gateway custom domain + /ready health check
+
+Step 6: Configure CloudWatch Alarm + SNS
+	•	Alarm triggers when /ready fails
+	•	Alarm publishes to SNS topic
+
+Step 7: Create EU Lambda Trigger + Step Functions
+	•	SNS subscription triggers EU Lambda
+	•	EU Lambda starts Step Function execution
+	•	Step Function promotes DB + updates SSM endpoint
+
+⸻
+
+Manual Console Steps (Learning Hands-on)
+
+Even after CI/CD was working, I also did console steps on purpose to build confidence:
+
+Upload Frontend to S3 (first time)
+	•	Upload index.html, style.css, app.js
+	•	Confirm CloudFront is serving latest version
+
+
+Create DB Table
+Table used by the visitor registration flow:
+
+CREATE TABLE IF NOT EXISTS VISITOR_LOG (
+  ID INT NOT NULL AUTO_INCREMENT,
+  CHECK_IN_TIME TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  IP_ADDRESS VARCHAR(45),
+  CITY_NAME VARCHAR(100),
+  STATE VARCHAR(100),
+  COUNTRY VARCHAR(100),
+  PRIMARY KEY (ID)
+);
+Testing & Validation
+
+Test 1: Normal operation
+	•	https://api.checksnap.info/ready → 200
+	•	https://api.checksnap.info/register → inserts a row into MySQL
+
+Test 2: Simulate Primary DB failure
+
+Temporarily block DB port 3306 from Lambda security group (US).
+Confirm:
+	•	/ready becomes unhealthy
+	•	Route 53 routes API to EU
+	•	Alarm triggers SNS
+	•	EU Lambda starts Step Function
+	•	EU replica promotes to writer
+	•	EU /db/writer-endpoint is updated
+	•	/ready returns 200 in EU and /register writes successfully
+
+⸻
+
+Troubleshooting
+
+Common issues:
+	•	Lambda missing permissions:
+	•	ssm:GetParameter
+	•	secretsmanager:GetSecretValue
+	•	Lambda cannot reach DB:
+	•	DB SG must allow Lambda SG on 3306
+	•	Lambda must be in private subnets inside VPC
+	•	Packaging issues:
+	•	TemplateURL paths mismatch
+	•	CloudFront access issues:
+	•	OAC bucket policy must allow CloudFront distribution to read the bucket
+
+⸻
+
+Security & Governance Notes (Org/SCP/SSO)
+
+AWS Organization + SCP Guardrails
+
+I set up an AWS Organization and used SCP guardrails to:
+	•	restrict dangerous actions at account level
+	•	keep environments isolated for billing and auditing
+	•	enforce security baselines (deny public S3, deny disabling logging, etc.)
+
+AWS SSO (IAM Identity Center)
+	•	Created SSO users and groups
+	•	Built permission sets for dev account access
+	•	Used permission sets to limit/enable services cleanly
+	•	Improved auditability and access control compared to long-lived IAM users
+
+⸻
+
+Cost Notes
+
+Costs can come from:
+	•	RDS running 24/7 + cross-region replication
+	•	NAT gateways (if used)
+	•	CloudFront requests
+	•	Route 53 health checks
+	•	Cross-region S3 replication data transfer
+
+⸻
+
+Cleanup
+
+Delete in order:
+	•	CloudFront distribution
+	•	API Gateway custom domains + stages
+	•	Lambdas
+	•	Step Functions
+	•	SNS + CloudWatch alarms
+	•	Route 53 health checks + failover records
+	•	RDS primary + replica
+	•	S3 buckets (disable replication first)
+	•	VPC/NAT/EIPs
+	•	CodePipeline + CodeBuild resources
+
+⸻
+
+Conclusion
+
+This project demonstrates a realistic DR architecture using AWS managed services:
+	•	DNS failover with Route 53
+	•	database promotion using Step Functions
+	•	dynamic endpoint switching using SSM
+	•	and fully event-driven automation using CloudWatch + SNS + Lambda
+
+Feel free to open an issue or reach out if you want to discuss improvements or extensions.
