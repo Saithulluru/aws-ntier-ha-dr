@@ -139,7 +139,7 @@ Confirms Lambda can reach DB using:
 - SSM endpoint
 - Secrets Manager credentials
 
-✅ Route 53 failover should use **/ready** because it reflects the ability to serve real write traffic.
+Route 53 failover should use **/ready** because it reflects the ability to serve real write traffic.
 
 ---
 
@@ -166,13 +166,13 @@ E --> F["Promote EU replica + wait until available"]:::action
 F --> G["Update SSM: /db/writer-endpoint"]:::action
 
 G --> H{"EU /ready OK?"}:::dr
-H -- "Yes" --> I["✅ EU API serves traffic\nEU Lambda writes to EU writer"]:::dr
+H -- "Yes" --> I[" EU API serves traffic\nEU Lambda writes to EU writer"]:::dr
 H -- "No" --> F
 ```
 Result:
-✅ API traffic is routed to EU  
-✅ EU Lambda now writes to EU promoted DB  
-✅ Frontend still works because S3 content already exists in EU via replication
+API traffic is routed to EU  
+EU Lambda now writes to EU promoted DB  
+Frontend still works because S3 content already exists in EU via replication
 
 ---
 
