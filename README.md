@@ -27,7 +27,7 @@ This project demonstrates a **multi-region N-tier (3-tier) High Availability + D
 - **Application Tier:** API Gateway + Lambda (`/register`, `/ready`)
 - **Data Tier:** RDS MySQL (primary + cross-region read replica)
 
-**Primary Region:** `us-east-1`  
+**Primary Region:** `us-east-1` 
 **Secondary Region (DR):** `eu-west-2`
 
 **Key idea:**  
@@ -146,18 +146,29 @@ Confirms Lambda can reach DB using:
 ## Event-Driven Failover Workflow
 
 **When the primary region becomes unhealthy (US `/ready` fails):**
+```mermaid
+flowchart TD
 
-1. Route 53 health check becomes unhealthy  
-2. Route 53 failover routes `api.checksnap.info` → **EU API Gateway**
-3. CloudWatch Alarm triggers based on `/ready` failure
-4. Alarm publishes to SNS
-5. SNS triggers the DR Lambda
-6. DR Lambda starts Step Functions execution
-7. Step Functions:
-   - Promotes EU RDS read replica → writer
-   - Waits until DB is `available`
-   - Updates SSM `/db/writer-endpoint` to the new EU writer endpoint
+%% ===== Styles (clean + sexy) =====
+classDef primary fill:#FFE5E5,stroke:#FF4D4D,stroke-width:2px,color:#111;
+classDef global  fill:#E8F0FF,stroke:#4D79FF,stroke-width:2px,color:#111;
+classDef dr      fill:#E8FFE8,stroke:#33CC66,stroke-width:2px,color:#111;
+classDef action  fill:#FFF4E6,stroke:#FFB84D,stroke-width:2px,color:#111;
 
+%% ===== Flow =====
+A["US /ready fails"]:::primary --> B["Route 53 Health Check = UNHEALTHY"]:::global
+
+B --> C["Route 53 Failover → EU API"]:::global
+B --> D["Alarm → SNS → EU DR Lambda"]:::global
+
+D --> E["Start Step Functions (DB Promotion)"]:::dr
+E --> F["Promote EU replica + wait until available"]:::action
+F --> G["Update SSM: /db/writer-endpoint"]:::action
+
+G --> H{"EU /ready OK?"}:::dr
+H -- "Yes" --> I["✅ EU API serves traffic\nEU Lambda writes to EU writer"]:::dr
+H -- "No" --> F
+```
 Result:
 ✅ API traffic is routed to EU  
 ✅ EU Lambda now writes to EU promoted DB  
@@ -347,6 +358,7 @@ Upload Frontend to S3 (first time)
 
 ## Create DB Table
 Table used by the visitor registration flow:
+```
 
 CREATE TABLE IF NOT EXISTS VISITOR_LOG (
   ID INT NOT NULL AUTO_INCREMENT,
@@ -357,6 +369,7 @@ CREATE TABLE IF NOT EXISTS VISITOR_LOG (
   COUNTRY VARCHAR(100),
   PRIMARY KEY (ID)
 );
+```
 ## Testing & Validation
 
 ### Test 1: Normal operation
